@@ -1,0 +1,73 @@
+name: "SPY Analysis (#usspy)"
+
+on:
+  schedule:
+    # Weekly after Monday US close (22:15 UTC Mon = Tue 06:15 HKT).
+    # Want daily instead? Change cron below to: "15 22 * * 1-5"
+    - cron: "15 22 * * 1"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Report title mode"
+        type: choice
+        options:
+          - weekly
+          - daily
+        default: weekly
+      dry_run:
+        description: "Dry run (save chart & JSON without sending to Discord)"
+        type: boolean
+        default: false
+      force:
+        description: "Force run even on US holidays or weekends"
+        type: boolean
+        default: true
+
+jobs:
+  usspy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CJK fonts for Matplotlib charts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run SPY Technical Analysis job
+        env:
+          DISCORD_WEBHOOK_USSPY: ${{ secrets.DISCORD_WEBHOOK_USSPY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          FLAGS="--mode ${{ github.event.inputs.mode || 'weekly' }}"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          python main.py usspy $FLAGS
+
+      - name: Upload generated outputs (for dry-run / debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: usspy-output
+          path: output/usspy/
+          if-no-files-found: ignore

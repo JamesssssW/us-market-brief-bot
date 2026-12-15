@@ -1,0 +1,72 @@
+name: "Watchlist Screener (#watchlist-stock)"
+
+on:
+  schedule:
+    # 22:30 UTC Mon-Fri = 06:30 HKT Tue-Sat (matches 06:30 HKT post-close scan)
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (save charts & JSON without sending to Discord)"
+        type: boolean
+        default: false
+      force:
+        description: "Force run even on US holidays or weekends"
+        type: boolean
+        default: true
+      max_stocks:
+        description: "Max stocks to post (leave empty for default 12)"
+        type: string
+        default: ""
+
+jobs:
+  watchlist-stock:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CJK fonts for Matplotlib charts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Watchlist Screener job
+        env:
+          DISCORD_WEBHOOK_WATCHLIST: ${{ secrets.DISCORD_WEBHOOK_WATCHLIST }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          FLAGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          if [ -n "${{ github.event.inputs.max_stocks }}" ]; then
+            FLAGS="$FLAGS --max-stocks ${{ github.event.inputs.max_stocks }}"
+          fi
+          python main.py watchlist $FLAGS
+
+      - name: Upload generated outputs (for dry-run / debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: watchlist-output
+          path: output/watchlist/
+          if-no-files-found: ignore

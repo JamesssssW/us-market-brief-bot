@@ -1,0 +1,216 @@
+"""Job 3: #usspy (SPY daily/weekly technical analysis + annotated chart)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from src.analysis.technicals import build_usspy_analysis
+from src.charts.candlestick import render_candlestick_chart
+from src.config import Config
+from src.data.market_data import fetch_single_history
+from src.discord_client import DiscordClient
+from src.llm_client import LLMClient
+from src.utils.market_calendar import should_run_for_latest_bar
+
+logger = logging.getLogger(__name__)
+
+INDEX_NAMES = {
+    "SPY": "SPDR S&P 500 ETF Trust",
+    "QQQ": "Invesco QQQ Trust",
+    "DIA": "SPDR Dow Jones Industrial Average ETF",
+    "IWM": "iShares Russell 2000 ETF",
+}
+
+
+def _build_deterministic_report(analysis: dict[str, Any]) -> str:
+    close = analysis["close"]
+    ema10 = analysis["ema10"]
+    ema20 = analysis["ema20"]
+    ema50 = analysis["ema50"]
+    ema200 = analysis["ema200"]
+    below_emas = analysis["below_emas"]
+    above_emas = analysis["above_emas"]
+    macd_summary = analysis["macd_state"]["summary_zh"]
+    res_zones = analysis["resistance_zones"]
+    sup_zones = analysis["support_zones"]
+    high = analysis["high"]
+    low = analysis["low"]
+    pwh = analysis["prev_week_high"]
+    pwl = analysis["prev_week_low"]
+
+    # 1. Trend Read
+    if below_emas and above_emas:
+        ema_desc = f"收市高於 {'、'.join(above_emas)}，但仍受制於 {'、'.join(below_emas)}。"
+    elif below_emas:
+        ema_desc = f"收市仍低於 {'、'.join(below_emas)}，短線結構偏弱。"
+    else:
+        ema_desc = "收市企穩於全組主要 EMA（10/20/50/200）上方，多頭結構維持完整。"
+    trend_line = f"• **趨勢判讀**：{ema_desc}{macd_summary}。"
+
+    # 2. Upside Watch
+    if res_zones:
+        r1 = res_zones[0]
+        r1_tags = "／".join(r1["sources"][:2])
+        up_parts = [f"先看能否收復 **{r1['text']}**（{r1_tags}）"]
+        emas_above = sorted(
+            [(name, val) for name, val in [("EMA10", ema10), ("EMA20", ema20), ("EMA50", ema50), ("EMA200", ema200)] if val > r1["mid"]],
+            key=lambda x: x[1],
+        )
+        if emas_above:
+            n1, v1 = emas_above[0]
+            up_parts.append(f"回踩守穩後再觀察 **{v1:.2f}**（{n1}）")
+        if len(res_zones) >= 2:
+            r2 = res_zones[1]
+            up_parts.append(f"進一步阻力位於 **{r2['text']}**")
+        elif pwh > r1["mid"]:
+            up_parts.append(f"上方前週高位為 **{pwh:.2f}**")
+        up_line = (
+            f"• **向上觀察**：{'，'.join(up_parts)}。"
+            f"若突破後未能企穩並跌回 **{r1['text']}** 下方，反彈情境便轉弱。"
+        )
+    else:
+        up_line = (
+            f"• **向上觀察**：現價處於近月高位附近，先留意能否企穩 **{high:.2f}**（當日高位）上方，"
+            f"若放量突破可順勢延伸，跌回 **{ema10:.2f}**（EMA10）下方則轉為整固。"
+        )
+
+    # 3. Downside Watch
+    if sup_zones:
+        s1 = sup_zones[0]
+        s1_tags = "／".join(s1["sources"][:2])
+        reclaim_lvl = res_zones[0]["text"] if res_zones else f"{high:.2f}"
+        next_s = f"，再往下留意 **{sup_zones[1]['text']}**" if len(sup_zones) >= 2 else ""
+        down_line = (
+            f"• **向下觀察**：**{s1['text']}**（{s1_tags}）為首要候選支持{next_s}。"
+            f"若收市跌穿且反彈受阻，短線弱勢延續風險增加；若重新站回 **{reclaim_lvl}** 並守穩，則削弱跌破延續的判斷。"
+        )
+    else:
+        down_line = (
+            f"• **向下觀察**：留意 **{low:.2f}**（當日低位）及上週低位 **{pwl:.2f}** 支持。"
+            f"若收市失守 **{ema20:.2f}**（EMA20），短線需防回測更低區間。"
+        )
+
+    return "\n".join([trend_line, up_line, down_line])
+
+
+def _build_llm_report(llm: LLMClient, analysis: dict[str, Any]) -> str | None:
+    if not llm.is_available:
+        return None
+
+    facts = {
+        "ticker": analysis["ticker"],
+        "date": analysis["date"],
+        "close": analysis["close"],
+        "change": analysis["change"],
+        "change_pct": analysis["change_pct"],
+        "high": analysis["high"],
+        "low": analysis["low"],
+        "prev_week_high": analysis["prev_week_high"],
+        "prev_week_low": analysis["prev_week_low"],
+        "ema10": analysis["ema10"],
+        "ema20": analysis["ema20"],
+        "ema50": analysis["ema50"],
+        "ema200": analysis["ema200"],
+        "below_emas": analysis["below_emas"],
+        "above_emas": analysis["above_emas"],
+        "macd_exact_description": analysis["macd_state"]["summary_zh"],
+        "resistance_zones": analysis["resistance_zones"],
+        "support_zones": analysis["support_zones"],
+    }
+
+    system_prompt = (
+        "你係專業美股技術分析師，負責撰寫 Discord 每日／每週指數交易觀察。\n"
+        "嚴格規則：\n"
+        "1. 使用繁體中文，只輸出以下 3 點（每點一段）：\n"
+        "   • **趨勢判讀**：結合收市相對於 EMA 的位置，以及原封不動準確表達 macd_exact_description 的狀態（例如動能柱收窄不等於死叉，絕對唔可以將收窄寫成已經死叉）。\n"
+        "   • **向上觀察**：只可使用 JSON 內嘅 resistance_zones、EMA、當日／上週高位數值，講清楚突破及失效條件。\n"
+        "   • **向下觀察**：只可使用 JSON 內嘅 support_zones、EMA、當日／上週低位數值，講清楚失守及否定條件。\n"
+        "2. 禁止編造任何 JSON 以外嘅價格、新聞或基本面原因。\n"
+        "3. 用 `**粗體**` 標註關鍵價位，整體簡潔專業，唔好加其他標題或免責聲明。"
+    )
+    user_prompt = f"TECHNICAL_FACTS:\n{json.dumps(facts, ensure_ascii=False)}"
+    return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.15, max_tokens=1000)
+
+
+def run_usspy(
+    config: Config,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+    mode: str | None = None,
+) -> dict[str, Any]:
+    """Run technical analysis on SPY (or configured ETF) and send annotated chart."""
+    ticker = config.usspy_ticker
+    report_mode = (mode or config.usspy_mode).lower()
+    mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
+
+    df = fetch_single_history(ticker, period="24mo")
+    latest_bar = df.index[-1]
+    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+    if not should_run:
+        logger.info("Skipping usspy: %s", reason)
+        return {"skipped": True, "reason": reason}
+
+    analysis = build_usspy_analysis(df, ticker=ticker, display_bars=125)
+
+    job_out = Path(config.output_dir) / "usspy"
+    job_out.mkdir(parents=True, exist_ok=True)
+    chart_name = f"{ticker.lower()}_chart.png"
+    chart_path = render_candlestick_chart(
+        analysis["df_with_indicators"],
+        ticker=ticker,
+        company_name=INDEX_NAMES.get(ticker, ticker),
+        out_path=job_out / chart_name,
+        display_bars=125,
+        overlays=analysis["overlays"],
+    )
+
+    llm = LLMClient(config)
+    report_text = _build_llm_report(llm, analysis)
+    if not report_text:
+        report_text = _build_deterministic_report(analysis)
+
+    trendline = analysis.get("trendline")
+    footer_text = (
+        trendline["footer_zh"]
+        if trendline
+        else "水平點線為程式自動識別之候選支持／阻力與關鍵 EMA 參考。"
+    )
+
+    header = (
+        f"**{ticker}｜{mode_label}**\n"
+        f"{analysis['date']} 美股收市\n"
+        f"收市 **{analysis['close']:.2f} ({analysis['change_pct']:+.2f}%)** "
+        f"｜高位 **{analysis['high']:.2f}** ｜低位 **{analysis['low']:.2f}**"
+    )
+    embed = {
+        "title": "🔍 交易觀察",
+        "description": report_text[:4000],
+        "color": 0x475569,
+        "image": {"url": f"attachment://{chart_name}"},
+        "footer": {"text": footer_text},
+    }
+
+    client = DiscordClient(
+        config.webhook_usspy,
+        dry_run=dry_run,
+        output_dir=config.output_dir,
+        job_name="usspy",
+        username="Alert",
+    )
+    result = client.send(
+        content=header,
+        embeds=[embed],
+        attachments=[chart_path],
+    )
+    return {
+        "skipped": False,
+        "ticker": ticker,
+        "trade_date": analysis["date"],
+        "close": analysis["close"],
+        "chart": str(chart_path),
+        "discord_result": result,
+    }

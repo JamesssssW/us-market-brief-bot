@@ -1,0 +1,164 @@
+"""Job 2: #watchlist-stock (S&P 500 + Nasdaq-100 + Hot AI Stocks screener)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from src.analysis.screener import ScreenerCandidate, screen_watchlist
+from src.charts.candlestick import render_candlestick_chart
+from src.config import Config
+from src.data.market_data import fetch_batch_history, fetch_single_history
+from src.data.tv_scanner import prefilter_universe_via_tv
+from src.data.universe import build_universe
+from src.discord_client import DiscordClient
+from src.llm_client import LLMClient
+from src.utils.market_calendar import should_run_for_latest_bar
+
+logger = logging.getLogger(__name__)
+
+
+def _refine_notes_with_llm(
+    llm: LLMClient,
+    candidates: list[ScreenerCandidate],
+) -> dict[str, str]:
+    """Optionally polish 1-line English technical alerts in a single batched LLM call."""
+    if not llm.is_available or not candidates:
+        return {}
+
+    payload = [
+        {
+            "ticker": c.ticker,
+            "setup_type": c.setup_type,
+            "close": c.close,
+            "change_pct": c.change_pct,
+            "ema10": c.ema10,
+            "ema20": c.ema20,
+            "ema50": c.ema50,
+            "ema200": c.ema200,
+            "vol_ratio_ma20": c.vol_ratio_ma20,
+            "vol_ratio_prev": c.vol_ratio_prev,
+            "recent_high_date": c.high_date_md,
+            "base_note": c.default_note,
+        }
+        for c in candidates
+    ]
+    system_prompt = (
+        "You are a concise US momentum equity trader writing 1-line technical scan alerts.\n"
+        "For each ticker in the JSON array, write ONE crisp sentence (<= 15 words, no ticker prefix) "
+        "matching the exact style of:\n"
+        "- 'sitting on the 10EMA on lighter volume.'\n"
+        "- 'Pullback into the 10EMA on lighter volume.'\n"
+        "- 'Pullback from the 12/7 high on lighter volume; 10/20/50 EMA still stacked.'\n"
+        "- 'Breakout above 20-day high on 1.8x average volume; 10/20/50 EMA stacked.'\n"
+        "Return ONLY valid JSON mapping ticker -> 1-sentence note. Do not invent dates or prices."
+    )
+    raw = llm.generate(
+        system_prompt=system_prompt,
+        user_prompt=json.dumps(payload, ensure_ascii=False),
+        temperature=0.15,
+        max_tokens=800,
+    )
+    if not raw:
+        return {}
+
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return {str(k).upper(): str(v).strip() for k, v in parsed.items() if str(v).strip()}
+    except ValueError:
+        logger.warning("Could not parse LLM watchlist notes JSON; using deterministic notes.")
+    return {}
+
+
+def run_watchlist(
+    config: Config,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+    max_stocks: int | None = None,
+) -> dict[str, Any]:
+    """Scan S&P 500 + Nasdaq-100 + Hot AI Stocks and post charts alphabetically."""
+    spy_df = fetch_single_history("SPY", period="1mo")
+    latest_bar = spy_df.index[-1]
+    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+    if not should_run:
+        logger.info("Skipping watchlist: %s", reason)
+        return {"skipped": True, "reason": reason}
+
+    trade_date = latest_bar.strftime("%Y-%m-%d")
+    universe = build_universe()
+    logger.info("Scanning %d stocks (S&P 500 + Nasdaq-100 + Hot AI)...", len(universe))
+
+    prefilter = prefilter_universe_via_tv(universe, min_rs=config.watchlist_min_rs)
+    precomputed_rs: dict[str, int] | None = None
+    if prefilter is not None:
+        fetch_tickers, precomputed_rs, universe = prefilter
+    else:
+        fetch_tickers = list(universe.keys())
+
+    hist_map = fetch_batch_history(fetch_tickers, period="2y")
+    cap = max_stocks if max_stocks is not None else config.watchlist_max_stocks
+    candidates = screen_watchlist(
+        hist_map,
+        universe,
+        min_rs=config.watchlist_min_rs,
+        include_breakouts=config.watchlist_include_breakouts,
+        max_stocks=cap,
+        precomputed_rs_ranks=precomputed_rs,
+    )
+
+    if not candidates:
+        logger.info("No stocks matched watchlist criteria on %s.", trade_date)
+        return {"skipped": False, "trade_date": trade_date, "matched": 0, "tickers": []}
+
+    llm = LLMClient(config)
+    refined_notes = _refine_notes_with_llm(llm, candidates)
+
+    job_out = Path(config.output_dir) / "watchlist"
+    job_out.mkdir(parents=True, exist_ok=True)
+    client = DiscordClient(
+        config.webhook_watchlist,
+        dry_run=dry_run,
+        output_dir=config.output_dir,
+        job_name="watchlist",
+        username="Alert",
+    )
+
+    sent_tickers: list[str] = []
+    for idx, cand in enumerate(candidates):
+        note = refined_notes.get(cand.ticker, cand.default_note)
+        # Strip accidental duplicate ticker prefix if LLM included it
+        if note.upper().startswith(f"{cand.ticker} -"):
+            note = note[len(cand.ticker) + 3 :].strip()
+        elif note.upper().startswith(f"{cand.ticker} "):
+            note = note[len(cand.ticker) + 1 :].strip()
+
+        chart_path = render_candlestick_chart(
+            cand.df_with_indicators,
+            ticker=cand.ticker,
+            company_name=cand.company_name,
+            out_path=job_out / f"{cand.ticker}.png",
+            display_bars=125,
+        )
+        message_text = f"{cand.ticker} - {note}"
+        client.send(content=message_text, attachments=[chart_path])
+        sent_tickers.append(cand.ticker)
+
+        if not dry_run and idx < len(candidates) - 1:
+            time.sleep(1.0)
+
+    return {
+        "skipped": False,
+        "trade_date": trade_date,
+        "universe_size": len(universe),
+        "downloaded": len(hist_map),
+        "matched": len(sent_tickers),
+        "tickers": sent_tickers,
+    }

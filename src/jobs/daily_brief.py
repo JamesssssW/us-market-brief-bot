@@ -1,0 +1,301 @@
+"""Job 1: #daily-brief (HK Cantonese market summary + Fear & Greed / VIX)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from src.charts.fear_greed_chart import render_fear_greed_chart
+from src.config import Config
+from src.data.fear_greed import FearGreedData, fetch_fear_greed
+from src.data.market_data import TickerSnapshot, fetch_daily_brief_snapshots, fetch_single_history
+from src.data.news import NewsItem, fetch_market_news
+from src.discord_client import DiscordClient
+from src.llm_client import LLMClient
+from src.utils.market_calendar import should_run_for_latest_bar
+
+logger = logging.getLogger(__name__)
+
+WEEKDAY_ZH = {
+    0: "星期一",
+    1: "星期二",
+    2: "星期三",
+    3: "星期四",
+    4: "星期五",
+    5: "星期六",
+    6: "星期日",
+}
+
+
+def _fmt_move_zh(snap: TickerSnapshot, *, decimals: int = 2) -> str:
+    verb = "升" if snap.change >= 0 else "跌"
+    return f"{verb} {abs(snap.change):.{decimals}f} 點或 {abs(snap.change_pct):.2f}% 收 {snap.close:,.{decimals}f}"
+
+
+def _fmt_pct_zh(val: float | None) -> str:
+    if val is None:
+        return "N/A"
+    verb = "升" if val >= 0 else "跌"
+    return f"{verb} {abs(val):.2f}%"
+
+
+def _build_deterministic_brief(
+    snapshots: dict[str, TickerSnapshot],
+    news_items: list[NewsItem],
+    weekday_label: str,
+) -> str:
+    """High-accuracy Hong Kong Cantonese 4-paragraph summary when no LLM key is set."""
+    dji = snapshots.get("^DJI")
+    spx = snapshots.get("^GSPC")
+    ixic = snapshots.get("^IXIC")
+    rut = snapshots.get("^RUT")
+    spy = snapshots.get("SPY")
+    dia = snapshots.get("DIA")
+    qqq = snapshots.get("QQQ")
+    tnx = snapshots.get("^TNX")
+    smh = snapshots.get("SMH")
+    igv = snapshots.get("IGV")
+
+    # Paragraph 1: Indices & ETFs
+    p1_parts: list[str] = []
+    if dji and spx and ixic:
+        avg_abs = (abs(dji.change_pct) + abs(spx.change_pct) + abs(ixic.change_pct)) / 3.0
+        tone = "窄幅個別發展" if avg_abs < 0.35 else ("造好" if spx.change_pct > 0 else "受壓回落")
+        p1_parts.append(
+            f"{weekday_label}美股三大指數{tone}。"
+            f"道指{_fmt_move_zh(dji)}；標普{_fmt_move_zh(spx)}；納指{_fmt_move_zh(ixic)}。"
+        )
+        if spx.intraday_low_pct <= -0.6 and spx.change_pct > spx.intraday_low_pct + 0.4:
+            p1_parts.append(
+                f"標普盤中最多曾跌約 {abs(spx.intraday_low_pct):.2f}%，納指盤中低見 {ixic.low:,.2f}，尾段明顯收復失地。"
+            )
+    if spy and dia and qqq and spy.wtd_pct is not None:
+        ref_date = spy.prev_week_close_date or "上週收市"
+        p1_parts.append(
+            f"由上週最後交易日（{ref_date}）收盤計，SPY {_fmt_pct_zh(spy.wtd_pct)}，"
+            f"DIA {_fmt_pct_zh(dia.wtd_pct)}，QQQ {_fmt_pct_zh(qqq.wtd_pct)}。"
+        )
+    if rut:
+        rut_verb = "升" if rut.change_pct >= 0 else "跌"
+        p1_parts.append(f"羅素 2000 {rut_verb} {abs(rut.change_pct):.2f}% 收 {rut.close:,.2f}。")
+
+    # Paragraph 2: Macro / Yields / Top News
+    p2_parts: list[str] = []
+    if tnx:
+        bps = tnx.change * 100.0
+        bps_dir = "高" if bps >= 0 else "低"
+        p2_parts.append(
+            f"債市方面，10 年期美債孳息收 {tnx.close:.3f}%，較前收{bps_dir}約 {abs(bps):.1f} 個基點。"
+        )
+    if news_items:
+        top_titles = "；".join(item.title for item in news_items[:3])
+        p2_parts.append(f"市場焦點消息包括：{top_titles}。")
+
+    # Paragraph 3: Semiconductors & AI Leaders
+    semi_syms = ["NVDA", "AMD", "AVGO", "MU", "TSM"]
+    semi_snaps = [snapshots[s] for s in semi_syms if s in snapshots]
+    semi_snaps.sort(key=lambda s: abs(s.change_pct), reverse=True)
+    p3_parts: list[str] = []
+    if smh:
+        smh_verb = "升" if smh.change_pct >= 0 else "跌"
+        p3_parts.append(f"半導體 ETF（SMH）{smh_verb} {abs(smh.change_pct):.2f}% 收 {smh.close:.2f}。")
+    if semi_snaps:
+        details = "，".join(
+            f"{s.name} {'升' if s.change_pct >= 0 else '跌'} {abs(s.change_pct):.2f}% 收 {s.close:.2f}"
+            for s in semi_snaps[:4]
+        )
+        p3_parts.append(f"晶片及 AI 硬件焦點股方面，{details}。")
+
+    # Paragraph 4: Software & Mega-cap Movers
+    other_syms = ["MSFT", "AAPL", "GOOGL", "AMZN", "META", "TSLA", "CRM", "ORCL", "PLTR"]
+    other_snaps = [snapshots[s] for s in other_syms if s in snapshots]
+    other_snaps.sort(key=lambda s: abs(s.change_pct), reverse=True)
+    p4_parts: list[str] = []
+    if igv:
+        igv_verb = "升" if igv.change_pct >= 0 else "跌"
+        p4_parts.append(f"軟件 ETF（IGV）{igv_verb} {abs(igv.change_pct):.2f}% 收 {igv.close:.2f}。")
+    if other_snaps:
+        details = "，".join(
+            f"{s.name} {'升' if s.change_pct >= 0 else '跌'} {abs(s.change_pct):.2f}% 收 {s.close:.2f}"
+            for s in other_snaps[:4]
+        )
+        p4_parts.append(f"重磅科技及軟件股個別走勢：{details}。")
+
+    paragraphs = [" ".join(p) for p in (p1_parts, p2_parts, p3_parts, p4_parts) if p]
+    return "\n\n".join(paragraphs)
+
+
+def _build_llm_brief(
+    llm: LLMClient,
+    snapshots: dict[str, TickerSnapshot],
+    news_items: list[NewsItem],
+    weekday_label: str,
+    trade_date: str,
+) -> str | None:
+    if not llm.is_available:
+        return None
+
+    market_json = {
+        sym: {
+            "name": s.name,
+            "close": round(s.close, 3),
+            "change": round(s.change, 3),
+            "change_pct": round(s.change_pct, 2),
+            "high": round(s.high, 2),
+            "low": round(s.low, 2),
+            "intraday_low_pct": round(s.intraday_low_pct, 2),
+            "wtd_pct": round(s.wtd_pct, 2) if s.wtd_pct is not None else None,
+            "prev_week_close_date": s.prev_week_close_date,
+        }
+        for sym, s in snapshots.items()
+    }
+    news_payload = [{"source": n.source, "title": n.title, "summary": n.summary} for n in news_items[:18]]
+
+    system_prompt = (
+        "你係專業香港美股交易員，負責撰寫 Discord 每日收市短報。\n"
+        "必須遵守以下規則：\n"
+        "1. 使用自然流暢嘅香港繁體書面／財經語氣（例如用「係」「嘅」「同」「收復失地」「點或」「基點」）。\n"
+        "2. 嚴格分成 4 段：\n"
+        "   第 1 段：三大指數收市、盤中高低走勢、SPY/DIA/QQQ 由上週收盤計升跌、羅素 2000。\n"
+        "   第 2 段：當日最重要宏觀／聯儲局／經濟數據／美債 10 年息（^TNX，注意數值本身已經係百分比，例如 4.250 代表 4.250%）消息。\n"
+        "   第 3 段：焦點領漲／異動板塊（如晶片／AI／能源）及個股表現與新聞催化。\n"
+        "   第 4 段：回落或個別分化板塊（如軟件／大型科技／電動車）及焦點股表現與新聞催化。\n"
+        "3. 所有股價、點數、百分比必須 100% 來自提供嘅 MARKET_DATA JSON，絕對唔可以自行編造任何數字或未提供嘅新聞事件。\n"
+        "4. 直接輸出 4 段正文（段與段之間空一行），唔好加標題、免責聲明或 Markdown 項目符號。"
+    )
+    user_prompt = (
+        f"交易日期：{trade_date}（{weekday_label}）\n\n"
+        f"MARKET_DATA:\n{json.dumps(market_json, ensure_ascii=False)}\n\n"
+        f"MARKET_NEWS:\n{json.dumps(news_payload, ensure_ascii=False)}"
+    )
+    return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.25, max_tokens=1500)
+
+
+def _format_fg_vix_description(
+    fg: FearGreedData,
+    vix: TickerSnapshot | None,
+    spx: TickerSnapshot | None,
+) -> str:
+    fg_trend = "情緒轉趨保守。" if fg.raw_change < -0.5 else ("情緒略為回暖。" if fg.raw_change > 0.5 else "情緒變動不大。")
+    spx_note = ""
+    if spx:
+        if abs(spx.change_pct) < 0.25:
+            spx_note = "指數收市接近持平，"
+        elif spx.change_pct > 0:
+            spx_note = "雖然大市造好，" if fg.score < 45 else "伴隨大市上升，"
+        else:
+            spx_note = "大市受壓下，"
+
+    lines = [
+        "**市場情緒｜Fear & Greed**",
+        (
+            f"・最新：{fg.score_int}（{fg.rating_zh}）；"
+            f"前收市：{fg.previous_close_int}（CNN 圖示）；"
+            f"日變動：{fg.raw_change:+.1f} 點（按原始讀數計算）。"
+        ),
+        (
+            f"・一週前：{fg.previous_1_week_int}（{fg.previous_1_week_zh}）；"
+            f"一個月前：{fg.previous_1_month_int}（{fg.previous_1_month_zh}）；"
+            f"一年前：{fg.previous_1_year_int}（{fg.previous_1_year_zh}）。"
+        ),
+        f"・目前處於{fg.rating_zh}區間。{spx_note}{fg_trend}",
+        "",
+        "**波動率｜VIX**",
+    ]
+    if vix:
+        vix_dir = "上升" if vix.change >= 0 else "下跌"
+        rng = max(vix.high - vix.low, 1e-6)
+        pos_ratio = (vix.close - vix.low) / rng
+        if pos_ratio <= 0.35:
+            pos_txt = "收市靠近盤中低位"
+            vix_comment = "反映尾段市場避險需求回落。"
+        elif pos_ratio >= 0.65:
+            pos_txt = "收市靠近盤中高位"
+            vix_comment = "反映尾段市場避險情緒升溫。"
+        else:
+            pos_txt = "收市處於盤中區間中段"
+            vix_comment = "顯示短期波動預期保持平穩。"
+
+        lines.extend(
+            [
+                f"・收市：{vix.close:.2f}，{vix_dir} {abs(vix.change):.2f}（{vix.change_pct:+.2f}%）。",
+                f"・盤中低位 {vix.low:.2f}、高位 {vix.high:.2f}；{pos_txt}。",
+                f"・{vix_comment}",
+            ]
+        )
+    else:
+        lines.append("・暫時未能取得 VIX 最新報價。")
+
+    return "\n".join(lines)
+
+
+def run_daily_brief(
+    config: Config,
+    *,
+    dry_run: bool = False,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Execute #daily-brief job and send to Discord Webhook."""
+    spy_df = fetch_single_history("SPY", period="1mo")
+    latest_bar = spy_df.index[-1]
+    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+    if not should_run:
+        logger.info("Skipping daily-brief: %s", reason)
+        return {"skipped": True, "reason": reason}
+
+    trade_date = latest_bar.strftime("%Y-%m-%d")
+    weekday_label = WEEKDAY_ZH[datetime.strptime(trade_date, "%Y-%m-%d").weekday()]
+
+    snapshots = fetch_daily_brief_snapshots()
+    fg = fetch_fear_greed()
+    news_items = fetch_market_news(max_items=22)
+
+    job_out = Path(config.output_dir) / "daily_brief"
+    job_out.mkdir(parents=True, exist_ok=True)
+    fg_chart_path = render_fear_greed_chart(fg, out_path=job_out / "fear_greed.png")
+
+    llm = LLMClient(config)
+    brief_text = _build_llm_brief(llm, snapshots, news_items, weekday_label, trade_date)
+    if not brief_text:
+        brief_text = _build_deterministic_brief(snapshots, news_items, weekday_label)
+
+    fg_vix_desc = _format_fg_vix_description(
+        fg,
+        snapshots.get("^VIX"),
+        snapshots.get("^GSPC"),
+    )
+
+    embed_brief = {
+        "title": f"{weekday_label}短報",
+        "description": brief_text[:4000],
+        "color": 0x22C55E,
+    }
+    embed_fg = {
+        "title": "Fear & Greed／VIX",
+        "description": fg_vix_desc[:4000],
+        "color": 0x22C55E,
+        "image": {"url": f"attachment://{fg_chart_path.name}"},
+    }
+
+    client = DiscordClient(
+        config.webhook_daily_brief,
+        dry_run=dry_run,
+        output_dir=config.output_dir,
+        job_name="daily_brief",
+        username="Alert",
+    )
+    result = client.send(
+        content=f"**美股每日速報 ｜ {trade_date}**",
+        embeds=[embed_brief, embed_fg],
+        attachments=[fg_chart_path],
+    )
+    return {
+        "skipped": False,
+        "trade_date": trade_date,
+        "fear_greed_score": fg.score_int,
+        "chart": str(fg_chart_path),
+        "discord_result": result,
+    }

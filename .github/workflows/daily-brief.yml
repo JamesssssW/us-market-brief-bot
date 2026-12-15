@@ -1,0 +1,65 @@
+name: "Daily Brief (#daily-brief)"
+
+on:
+  schedule:
+    # 22:00 UTC Mon-Fri = 06:00 HKT Tue-Sat (after US market close year-round)
+    - cron: "0 22 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (save output artifacts without sending to Discord)"
+        type: boolean
+        default: false
+      force:
+        description: "Force run even on US holidays or weekends"
+        type: boolean
+        default: true
+
+jobs:
+  daily-brief:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CJK fonts for Matplotlib charts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Daily Brief job
+        env:
+          DISCORD_WEBHOOK_DAILY_BRIEF: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          FLAGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          python main.py daily-brief $FLAGS
+
+      - name: Upload generated outputs (for dry-run / debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-brief-output
+          path: output/daily_brief/
+          if-no-files-found: ignore
