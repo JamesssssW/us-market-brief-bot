@@ -79,12 +79,21 @@ def _parse_yahoo_chart_json(payload: dict[str, Any]) -> pd.DataFrame:
             lows = lows * ratio
             closes = closes * ratio
 
-    dates = (
-        pd.to_datetime(timestamps, unit="s", utc=True)
-        .tz_convert("America/New_York")
-        .tz_localize(None)
-        .normalize()
-    )
+    tz_name = (res.get("meta") or {}).get("exchangeTimezoneName") or "America/New_York"
+    try:
+        dates = (
+            pd.to_datetime(timestamps, unit="s", utc=True)
+            .tz_convert(tz_name)
+            .tz_localize(None)
+            .normalize()
+        )
+    except Exception:
+        dates = (
+            pd.to_datetime(timestamps, unit="s", utc=True)
+            .tz_convert("America/New_York")
+            .tz_localize(None)
+            .normalize()
+        )
 
     df = pd.DataFrame(
         {

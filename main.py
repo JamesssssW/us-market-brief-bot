@@ -9,7 +9,7 @@ import sys
 
 from src.config import load_config
 from src.jobs.daily_brief import run_daily_brief
-from src.jobs.usindex_analysis import run_usindex
+from src.jobs.index_analysis import run_index
 from src.jobs.watchlist_stock import run_watchlist
 
 
@@ -24,11 +24,11 @@ def _setup_logging(verbose: bool = False) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="US Stock Market Discord Alert Bot (daily-brief / watchlist / usindex)"
+        description="US & HK Market Discord Alert Bot (daily-brief / watchlist / index)"
     )
     parser.add_argument(
         "job",
-        choices=["daily-brief", "watchlist", "usindex", "usspy", "all"],
+        choices=["daily-brief", "watchlist", "index", "usindex", "usspy", "all"],
         help="Which job to execute.",
     )
     parser.add_argument(
@@ -45,7 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--mode",
         choices=["weekly", "daily"],
         default=None,
-        help="Label mode for usindex job (default from USINDEX_MODE env var, 'daily').",
+        help="Label mode for index job (default from INDEX_MODE env var, 'daily').",
     )
     parser.add_argument(
         "--max-stocks",
@@ -83,8 +83,8 @@ def main(argv: list[str] | None = None) -> int:
             max_stocks=args.max_stocks,
         )
 
-    if args.job in ("usindex", "usspy", "all"):
-        results["usindex"] = run_usindex(
+    if args.job in ("index", "usindex", "usspy", "all"):
+        results["index"] = run_index(
             config,
             dry_run=args.dry_run,
             force=args.force,

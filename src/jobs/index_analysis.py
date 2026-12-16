@@ -1,10 +1,12 @@
-"""Job 3: #usindex (SPY & QQQ / NQ100 daily technical analysis + annotated charts)."""
+"""Job 3: #index (US & HK major index daily technical analysis + annotated charts)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +25,28 @@ INDEX_NAMES = {
     "QQQ": "Invesco QQQ Trust (Nasdaq-100)",
     "DIA": "SPDR Dow Jones Industrial Average ETF",
     "IWM": "iShares Russell 2000 ETF",
+    "^HSI": "Hang Seng Index (恆生指數)",
+    "3033.HK": "CSOP Hang Seng TECH ETF (恒生科技)",
+    "2800.HK": "Tracker Fund of Hong Kong (盈富基金)",
 }
 
 DISPLAY_TITLES = {
     "SPY": "SPY",
     "QQQ": "QQQ (NQ100)",
     "DIA": "DIA (DJI)",
+    "^HSI": "HSI (香港恆指)",
+    "3033.HK": "3033.HK (香港科指 ETF)",
 }
+
+
+def _is_hk_ticker(ticker: str) -> bool:
+    t = ticker.upper()
+    return t.endswith(".HK") or t == "^HSI"
+
+
+def _safe_chart_name(ticker: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", ticker.lower()).strip("_") or "index"
+    return f"{slug}_chart.png"
 
 
 def _build_deterministic_report(analysis: dict[str, Any]) -> str:
@@ -48,7 +65,6 @@ def _build_deterministic_report(analysis: dict[str, Any]) -> str:
     pwh = analysis["prev_week_high"]
     pwl = analysis["prev_week_low"]
 
-    # 1. Trend Read
     if below_emas and above_emas:
         ema_desc = f"收市高於 {'、'.join(above_emas)}，但仍受制於 {'、'.join(below_emas)}。"
     elif below_emas:
@@ -57,7 +73,6 @@ def _build_deterministic_report(analysis: dict[str, Any]) -> str:
         ema_desc = "收市企穩於全組主要 EMA（10/20/50/200）上方，多頭結構維持完整。"
     trend_line = f"• **趨勢判讀**：{ema_desc}{macd_summary}。"
 
-    # 2. Upside Watch
     if res_zones:
         r1 = res_zones[0]
         r1_tags = "／".join(r1["sources"][:2])
@@ -84,7 +99,6 @@ def _build_deterministic_report(analysis: dict[str, Any]) -> str:
             f"若放量突破可順勢延伸，跌回 **{ema10:.2f}**（EMA10）下方則轉為整固。"
         )
 
-    # 3. Downside Watch
     if sup_zones:
         s1 = sup_zones[0]
         s1_tags = "／".join(s1["sources"][:2])
@@ -129,7 +143,7 @@ def _build_llm_report(llm: LLMClient, analysis: dict[str, Any]) -> str | None:
     }
 
     system_prompt = (
-        "你係專業美股技術分析師，負責撰寫 Discord 每日／每週指數交易觀察。\n"
+        "你係專業美股及港股技術分析師，負責撰寫 Discord 每日／每週指數交易觀察。\n"
         "嚴格規則：\n"
         "1. 使用繁體中文，只輸出以下 3 點（每點一段）：\n"
         "   • **趨勢判讀**：結合收市相對於 EMA 的位置，以及原封不動準確表達 macd_exact_description 的狀態（例如動能柱收窄不等於死叉，絕對唔可以將收窄寫成已經死叉）。\n"
@@ -142,41 +156,42 @@ def _build_llm_report(llm: LLMClient, analysis: dict[str, Any]) -> str | None:
     return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.15, max_tokens=1000)
 
 
-def run_usindex(
+def run_index(
     config: Config,
     *,
     dry_run: bool = False,
     force: bool = False,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run technical analysis on SPY, QQQ (NQ100), and DIA (DJI) and send annotated charts to #usindex."""
-    tickers = config.usindex_tickers or ("SPY", "QQQ", "DIA")
-    report_mode = (mode or config.usindex_mode).lower()
+    """Run technical analysis on US & HK indices (SPY, QQQ, DIA, ^HSI, 3033.HK) and post to #index."""
+    tickers = config.index_tickers or ("SPY", "QQQ", "DIA", "^HSI", "3033.HK")
+    report_mode = (mode or config.index_mode).lower()
     mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
 
-    job_out = Path(config.output_dir) / "usindex"
+    job_out = Path(config.output_dir) / "index"
     job_out.mkdir(parents=True, exist_ok=True)
     llm = LLMClient(config)
     client = DiscordClient(
-        config.webhooks_usindex,
+        config.webhooks_index,
         dry_run=dry_run,
         output_dir=config.output_dir,
-        job_name="usindex",
+        job_name="index",
         username="Alert",
     )
 
-    prepared: list[tuple[str, dict[str, Any], Path, str, dict[str, Any]]] = []
+    # Step 1: Fetch OHLCV & render charts sequentially (matplotlib is not thread-safe)
+    analyzed: list[tuple[str, dict[str, Any], Path, str]] = []
     for idx, ticker in enumerate(tickers):
         df = fetch_single_history(ticker, period="24mo")
         latest_bar = df.index[-1]
         if idx == 0:
             should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
             if not should_run:
-                logger.info("Skipping usindex: %s", reason)
+                logger.info("Skipping index: %s", reason)
                 return {"skipped": True, "reason": reason}
 
         analysis = build_usindex_analysis(df, ticker=ticker, display_bars=125)
-        chart_name = f"{ticker.lower()}_chart.png"
+        chart_name = _safe_chart_name(ticker)
         chart_path = render_candlestick_chart(
             analysis["df_with_indicators"],
             ticker=ticker,
@@ -185,24 +200,33 @@ def run_usindex(
             display_bars=125,
             overlays=analysis["overlays"],
         )
+        analyzed.append((ticker, analysis, chart_path, chart_name))
 
-        report_text = _build_llm_report(llm, analysis)
-        if not report_text:
-            report_text = _build_deterministic_report(analysis)
+    # Step 2: Generate LLM reports concurrently (fast even for 5 indices)
+    def _gen_text(item: tuple[str, dict[str, Any], Path, str]) -> str:
+        _, analysis, _, _ = item
+        txt = _build_llm_report(llm, analysis)
+        return txt or _build_deterministic_report(analysis)
 
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(analyzed)))) as pool:
+        texts = list(pool.map(_gen_text, analyzed))
+
+    # Step 3: Send all messages back-to-back in configured order
+    reports: list[dict[str, Any]] = []
+    for idx, ((ticker, analysis, chart_path, chart_name), report_text) in enumerate(zip(analyzed, texts)):
         trendline = analysis.get("trendline")
         footer_text = (
             trendline["footer_zh"]
             if trendline
             else "水平點線為程式自動識別之候選支持／阻力與關鍵 EMA 參考。"
         )
-
         display_title = DISPLAY_TITLES.get(ticker, ticker)
+        close_market_label = "港股收市" if _is_hk_ticker(ticker) else "美股收市"
         header = (
             f"**{display_title}｜{mode_label}**\n"
-            f"{analysis['date']} 美股收市\n"
-            f"收市 **{analysis['close']:.2f} ({analysis['change_pct']:+.2f}%)** "
-            f"｜高位 **{analysis['high']:.2f}** ｜低位 **{analysis['low']:.2f}**"
+            f"{analysis['date']} {close_market_label}\n"
+            f"收市 **{analysis['close']:,.2f} ({analysis['change_pct']:+.2f}%)** "
+            f"｜高位 **{analysis['high']:,.2f}** ｜低位 **{analysis['low']:,.2f}**"
         )
         embed = {
             "title": "🔍 交易觀察",
@@ -211,10 +235,6 @@ def run_usindex(
             "image": {"url": f"attachment://{chart_name}"},
             "footer": {"text": footer_text},
         }
-        prepared.append((ticker, analysis, chart_path, header, embed))
-
-    reports: list[dict[str, Any]] = []
-    for idx, (ticker, analysis, chart_path, header, embed) in enumerate(prepared):
         result = client.send(
             content=header,
             embeds=[embed],
@@ -229,7 +249,7 @@ def run_usindex(
                 "discord_result": result,
             }
         )
-        if not dry_run and idx < len(prepared) - 1:
+        if not dry_run and idx < len(analyzed) - 1:
             time.sleep(1.0)
 
     return {

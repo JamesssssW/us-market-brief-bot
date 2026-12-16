@@ -47,19 +47,19 @@ def _env_int(name: str, default: int) -> int:
 class Config:
     webhook_daily_brief: str
     webhook_watchlist: str
-    webhook_usindex: str
+    webhook_index: str
     webhook_extra: str
     webhooks_daily_brief: tuple[str, ...]
     webhooks_watchlist: tuple[str, ...]
-    webhooks_usindex: tuple[str, ...]
+    webhooks_index: tuple[str, ...]
     gemini_api_key: str
     openai_api_key: str
     openai_base_url: str
     anthropic_api_key: str
     llm_provider: str
     llm_model: str
-    usindex_tickers: tuple[str, ...]
-    usindex_mode: str
+    index_tickers: tuple[str, ...]
+    index_mode: str
     watchlist_max_stocks: int
     watchlist_include_breakouts: bool
     watchlist_min_rs: int
@@ -82,32 +82,34 @@ def load_config() -> Config:
         or os.getenv("DISCORD_WEBHOOK_URL_2", "").strip()
     )
     tickers_raw = (
-        os.getenv("USINDEX_TICKERS", "").strip()
+        os.getenv("INDEX_TICKERS", "").strip()
+        or os.getenv("USINDEX_TICKERS", "").strip()
         or os.getenv("USSPY_TICKERS", "").strip()
         or os.getenv("USSPY_TICKER", "").strip()
     )
     if tickers_raw:
-        usindex_tickers = tuple(t.strip().upper() for t in tickers_raw.split(",") if t.strip())
+        index_tickers = tuple(t.strip().upper() for t in tickers_raw.split(",") if t.strip())
     else:
-        usindex_tickers = ("SPY", "QQQ", "DIA")
+        index_tickers = ("SPY", "QQQ", "DIA", "^HSI", "3033.HK")
 
     wh_daily = os.getenv("DISCORD_WEBHOOK_DAILY_BRIEF", "").strip() or fallback_webhook
     wh_watch = os.getenv("DISCORD_WEBHOOK_WATCHLIST", "").strip() or fallback_webhook
     wh_index = (
-        os.getenv("DISCORD_WEBHOOK_USINDEX", "").strip()
+        os.getenv("DISCORD_WEBHOOK_INDEX", "").strip()
+        or os.getenv("DISCORD_WEBHOOK_USINDEX", "").strip()
         or os.getenv("DISCORD_WEBHOOK_USSPY", "").strip()
         or fallback_webhook
     )
     wh_extra = os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
     extra_jobs_raw = (
-        os.getenv("DISCORD_EXTRA_JOBS", "").strip() or "daily-brief,usindex,watchlist"
+        os.getenv("DISCORD_EXTRA_JOBS", "").strip() or "daily-brief,index,watchlist"
     ).lower()
     extra_jobs = {j.strip() for j in extra_jobs_raw.split(",") if j.strip()}
 
     return Config(
         webhook_daily_brief=wh_daily,
         webhook_watchlist=wh_watch,
-        webhook_usindex=wh_index,
+        webhook_index=wh_index,
         webhook_extra=wh_extra,
         webhooks_daily_brief=_merge_webhooks(
             wh_daily, wh_extra, include_extra=("daily-brief" in extra_jobs or "all" in extra_jobs)
@@ -115,8 +117,10 @@ def load_config() -> Config:
         webhooks_watchlist=_merge_webhooks(
             wh_watch, wh_extra, include_extra=("watchlist" in extra_jobs or "all" in extra_jobs)
         ),
-        webhooks_usindex=_merge_webhooks(
-            wh_index, wh_extra, include_extra=("usindex" in extra_jobs or "all" in extra_jobs)
+        webhooks_index=_merge_webhooks(
+            wh_index,
+            wh_extra,
+            include_extra=bool(extra_jobs & {"index", "usindex", "usspy", "all"}),
         ),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
@@ -124,9 +128,10 @@ def load_config() -> Config:
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         llm_provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
-        usindex_tickers=usindex_tickers,
-        usindex_mode=(
-            os.getenv("USINDEX_MODE", "").strip().lower()
+        index_tickers=index_tickers,
+        index_mode=(
+            os.getenv("INDEX_MODE", "").strip().lower()
+            or os.getenv("USINDEX_MODE", "").strip().lower()
             or os.getenv("USSPY_MODE", "").strip().lower()
             or "daily"
         ),
