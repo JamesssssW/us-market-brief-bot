@@ -30,8 +30,6 @@ class LLMClient:
             return "openai", model_override or "gpt-4o-mini"
         if explicit == "anthropic" and self.config.anthropic_api_key:
             return "anthropic", model_override or "claude-3-5-haiku-latest"
-        if explicit in ("github", "github_models") and self.config.github_models_token:
-            return "github_models", model_override or "openai/gpt-4o-mini"
 
         if self.config.gemini_api_key:
             return "gemini", model_override or "gemini-2.5-flash"
@@ -39,8 +37,6 @@ class LLMClient:
             return "openai", model_override or "gpt-4o-mini"
         if self.config.anthropic_api_key:
             return "anthropic", model_override or "claude-3-5-haiku-latest"
-        if self.config.github_models_token:
-            return "github_models", model_override or "openai/gpt-4o-mini"
 
         return None, None
 
@@ -62,33 +58,12 @@ class LLMClient:
             return None
 
         try:
-            text: Optional[str] = None
             if self.provider == "gemini":
-                text = self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
-            elif self.provider == "openai":
-                text = self._call_openai(
-                    system_prompt,
-                    user_prompt,
-                    temperature,
-                    max_tokens,
-                    api_key=self.config.openai_api_key,
-                    base_url=self.config.openai_base_url or "https://api.openai.com/v1",
-                )
-            elif self.provider == "github_models":
-                text = self._call_openai(
-                    system_prompt,
-                    user_prompt,
-                    temperature,
-                    max_tokens,
-                    api_key=self.config.github_models_token,
-                    base_url="https://models.github.ai/inference",
-                )
-            elif self.provider == "anthropic":
-                text = self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
-
-            if text:
-                logger.info("Generated copy via LLM (%s / %s, %d chars).", self.provider, self.model, len(text))
-            return text
+                return self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
+            if self.provider == "openai":
+                return self._call_openai(system_prompt, user_prompt, temperature, max_tokens)
+            if self.provider == "anthropic":
+                return self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
         except Exception as exc:
             logger.warning("LLM request (%s/%s) failed, using fallback: %s", self.provider, self.model, exc)
         return None
@@ -128,14 +103,11 @@ class LLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
-        *,
-        api_key: str,
-        base_url: str,
     ) -> Optional[str]:
-        base = base_url.rstrip("/")
+        base = (self.config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
         url = f"{base}/chat/completions"
         headers = {
-            "Authorization": f"Bearer {api_key}",
+            "Authorization": f"Bearer {self.config.openai_api_key}",
             "Content-Type": "application/json",
         }
         body = {
@@ -148,8 +120,7 @@ class LLMClient:
             ],
         }
         resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
-        if not resp.ok:
-            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+        resp.raise_for_status()
         data = resp.json()
         choices = data.get("choices") or []
         if not choices:
