@@ -398,7 +398,7 @@ def run_daily_brief(
     }
 
     client = DiscordClient(
-        config.webhook_daily_brief,
+        config.webhooks_daily_brief,
         dry_run=dry_run,
         output_dir=config.output_dir,
         job_name="daily_brief",

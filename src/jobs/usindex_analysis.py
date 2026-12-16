@@ -157,7 +157,7 @@ def run_usindex(
     job_out.mkdir(parents=True, exist_ok=True)
     llm = LLMClient(config)
     client = DiscordClient(
-        config.webhook_usindex,
+        config.webhooks_usindex,
         dry_run=dry_run,
         output_dir=config.output_dir,
         job_name="usindex",

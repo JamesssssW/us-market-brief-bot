@@ -48,6 +48,10 @@ class Config:
     webhook_daily_brief: str
     webhook_watchlist: str
     webhook_usindex: str
+    webhook_extra: str
+    webhooks_daily_brief: tuple[str, ...]
+    webhooks_watchlist: tuple[str, ...]
+    webhooks_usindex: tuple[str, ...]
     gemini_api_key: str
     openai_api_key: str
     openai_base_url: str
@@ -60,6 +64,16 @@ class Config:
     watchlist_include_breakouts: bool
     watchlist_min_rs: int
     output_dir: Path
+
+
+def _merge_webhooks(primary: str, extra: str, *, include_extra: bool) -> tuple[str, ...]:
+    urls: list[str] = []
+    for raw in ([primary] + ([extra] if include_extra else [])):
+        for part in raw.split(","):
+            u = part.strip()
+            if u and u not in urls:
+                urls.append(u)
+    return tuple(urls)
 
 
 def load_config() -> Config:
@@ -77,17 +91,30 @@ def load_config() -> Config:
     else:
         usindex_tickers = ("SPY", "QQQ")
 
+    wh_daily = os.getenv("DISCORD_WEBHOOK_DAILY_BRIEF", "").strip() or fallback_webhook
+    wh_watch = os.getenv("DISCORD_WEBHOOK_WATCHLIST", "").strip() or fallback_webhook
+    wh_index = (
+        os.getenv("DISCORD_WEBHOOK_USINDEX", "").strip()
+        or os.getenv("DISCORD_WEBHOOK_USSPY", "").strip()
+        or fallback_webhook
+    )
+    wh_extra = os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
+    extra_jobs_raw = os.getenv("DISCORD_EXTRA_JOBS", "daily-brief,usindex,watchlist").strip().lower()
+    extra_jobs = {j.strip() for j in extra_jobs_raw.split(",") if j.strip()}
+
     return Config(
-        webhook_daily_brief=(
-            os.getenv("DISCORD_WEBHOOK_DAILY_BRIEF", "").strip() or fallback_webhook
+        webhook_daily_brief=wh_daily,
+        webhook_watchlist=wh_watch,
+        webhook_usindex=wh_index,
+        webhook_extra=wh_extra,
+        webhooks_daily_brief=_merge_webhooks(
+            wh_daily, wh_extra, include_extra=("daily-brief" in extra_jobs or "all" in extra_jobs)
         ),
-        webhook_watchlist=(
-            os.getenv("DISCORD_WEBHOOK_WATCHLIST", "").strip() or fallback_webhook
+        webhooks_watchlist=_merge_webhooks(
+            wh_watch, wh_extra, include_extra=("watchlist" in extra_jobs or "all" in extra_jobs)
         ),
-        webhook_usindex=(
-            os.getenv("DISCORD_WEBHOOK_USINDEX", "").strip()
-            or os.getenv("DISCORD_WEBHOOK_USSPY", "").strip()
-            or fallback_webhook
+        webhooks_usindex=_merge_webhooks(
+            wh_index, wh_extra, include_extra=("usindex" in extra_jobs or "all" in extra_jobs)
         ),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),

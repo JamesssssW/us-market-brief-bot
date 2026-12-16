@@ -243,3 +243,16 @@ def test_cross_asset_and_sectors_embed() -> None:
     assert desc.index("SMH") < desc.index("IWM")
 
 
+def test_multi_webhook_dedup(tmp_path: Path) -> None:
+    client = DiscordClient(
+        ["https://discord.com/api/webhooks/1/a", "https://discord.com/api/webhooks/2/b", "https://discord.com/api/webhooks/1/a"],
+        dry_run=True,
+        output_dir=tmp_path,
+        job_name="mirror_test",
+    )
+    assert len(client.webhook_urls) == 2
+    res = client.send(content="Mirror test")
+    assert res["webhook_targets"] == 2
+
+
+

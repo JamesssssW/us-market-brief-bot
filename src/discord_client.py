@@ -6,6 +6,7 @@ import json
 import logging
 import shutil
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +16,11 @@ logger = logging.getLogger(__name__)
 
 
 class DiscordClient:
-    """Posts messages, embeds, and PNG attachments to a Discord Webhook URL."""
+    """Posts messages, embeds, and PNG attachments to one or more Discord Webhook URLs."""
 
     def __init__(
         self,
-        webhook_url: str,
+        webhook_url: str | Sequence[str],
         *,
         dry_run: bool = False,
         output_dir: Path | str = "output",
@@ -27,14 +28,23 @@ class DiscordClient:
         username: str = "Alert",
         timeout: int = 30,
     ) -> None:
-        self.webhook_url = webhook_url.strip()
+        raw_list = [webhook_url] if isinstance(webhook_url, str) else list(webhook_url)
+        urls: list[str] = []
+        for item in raw_list:
+            for part in str(item).split(","):
+                u = part.strip()
+                if u and u not in urls:
+                    urls.append(u)
+
+        self.webhook_urls = urls
+        self.webhook_url = urls[0] if urls else ""
         self.dry_run = dry_run
         self.output_dir = Path(output_dir) / job_name
         self.username = username
         self.timeout = timeout
         self._msg_counter = 0
 
-        if not self.dry_run and not self.webhook_url:
+        if not self.dry_run and not self.webhook_urls:
             raise ValueError(
                 f"Discord Webhook URL is missing for job '{job_name}'. "
                 "Set the corresponding DISCORD_WEBHOOK_* env var or run with --dry-run."
@@ -63,7 +73,13 @@ class DiscordClient:
         if self.dry_run:
             return self._write_dry_run(payload, attachment_paths)
 
-        return self._post_webhook(payload, attachment_paths)
+        results = [
+            self._post_webhook(url, payload, attachment_paths, target_idx=i + 1)
+            for i, url in enumerate(self.webhook_urls)
+        ]
+        if len(results) == 1:
+            return results[0]
+        return {"targets": len(results), "results": results}
 
     def _write_dry_run(
         self,
@@ -82,6 +98,7 @@ class DiscordClient:
         record = {
             "payload": payload,
             "attachments": copied_files,
+            "webhook_targets": len(self.webhook_urls),
         }
         payload_path.write_text(
             json.dumps(record, ensure_ascii=False, indent=2),
@@ -92,8 +109,11 @@ class DiscordClient:
 
     def _post_webhook(
         self,
+        webhook_url: str,
         payload: dict[str, Any],
         attachment_paths: list[Path],
+        *,
+        target_idx: int = 1,
     ) -> dict[str, Any]:
         max_attempts = 4
         for attempt in range(1, max_attempts + 1):
@@ -107,7 +127,7 @@ class DiscordClient:
                         files[f"files[{idx}]"] = (path.name, fh, "image/png")
 
                     resp = requests.post(
-                        self.webhook_url,
+                        webhook_url,
                         data={"payload_json": json.dumps(payload, ensure_ascii=False)},
                         files=files,
                         timeout=self.timeout,
@@ -117,13 +137,19 @@ class DiscordClient:
                         fh.close()
             else:
                 resp = requests.post(
-                    self.webhook_url,
+                    webhook_url,
                     json=payload,
                     timeout=self.timeout,
                 )
 
             if resp.status_code in (200, 204):
-                logger.info("Sent Discord webhook message #%d (status %d)", self._msg_counter, resp.status_code)
+                logger.info(
+                    "Sent Discord webhook message #%d to target %d/%d (status %d)",
+                    self._msg_counter,
+                    target_idx,
+                    len(self.webhook_urls),
+                    resp.status_code,
+                )
                 if resp.text:
                     try:
                         return resp.json()

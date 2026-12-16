@@ -135,7 +135,7 @@ def run_watchlist(
     job_out = Path(config.output_dir) / "watchlist"
     job_out.mkdir(parents=True, exist_ok=True)
     client = DiscordClient(
-        config.webhook_watchlist,
+        config.webhooks_watchlist,
         dry_run=dry_run,
         output_dir=config.output_dir,
         job_name="watchlist",
