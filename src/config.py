@@ -52,6 +52,7 @@ class Config:
     openai_api_key: str
     openai_base_url: str
     anthropic_api_key: str
+    github_models_token: str
     llm_provider: str
     llm_model: str
     usspy_ticker: str
@@ -81,6 +82,7 @@ def load_config() -> Config:
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        github_models_token=os.getenv("GITHUB_MODELS_TOKEN", "").strip(),
         llm_provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
         usspy_ticker=os.getenv("USSPY_TICKER", "SPY").strip().upper() or "SPY",
