@@ -174,7 +174,7 @@ def fetch_batch_history(
             logger.debug("Skipping %s in batch fetch: %s", sym, exc)
 
         if idx < len(clean_tickers) - 1:
-            time.sleep(0.06)
+            time.sleep(0.04)
 
     logger.info("Batch fetched %d / %d symbols successfully.", len(results), len(clean_tickers))
     return results
@@ -197,20 +197,61 @@ class TickerSnapshot:
     prev_week_close_date: str | None
 
 
+MACRO_CROSS_ASSET_TICKERS: dict[str, str] = {
+    "TLT": "20年+美債 ETF (TLT)",
+    "^TNX": "10年期美債孳息",
+    "DX-Y.NYB": "美元指數 (DXY)",
+    "GC=F": "黃金期貨 (Gold)",
+    "GLD": "黃金 ETF (GLD)",
+    "SI=F": "白銀期貨 (Silver)",
+    "CL=F": "WTI 原油 (Crude)",
+    "BTC-USD": "比特幣 (BTC)",
+    "ETH-USD": "以太幣 (ETH)",
+}
+
+GICS_SECTOR_TICKERS: dict[str, str] = {
+    "XLK": "科技",
+    "XLC": "通訊",
+    "XLY": "非必需消費",
+    "XLF": "金融",
+    "XLI": "工業",
+    "XLE": "能源",
+    "XLB": "原材料",
+    "XLV": "醫療",
+    "XLP": "必需消費",
+    "XLU": "公用事業",
+    "XLRE": "房地產",
+}
+
+SUBSECTOR_ETF_TICKERS: dict[str, str] = {
+    "IWM": "羅素2000",
+    "SMH": "半導體",
+    "IGV": "軟件",
+    "XBI": "生技",
+    "KRE": "區域銀行",
+    "XRT": "零售",
+    "XHB": "房建",
+    "XME": "金屬礦業",
+    "GDX": "金礦",
+    "ARKK": "創新",
+    "CIBR": "網安",
+    "ITA": "軍工",
+    "URA": "核能",
+    "KWEB": "中概",
+}
+
 BRIEF_TICKERS: dict[str, str] = {
     "^DJI": "道指",
     "^GSPC": "標普",
     "^IXIC": "納指",
     "^RUT": "羅素 2000",
     "^VIX": "VIX",
-    "^TNX": "10年期美債孳息",
     "SPY": "SPY",
     "DIA": "DIA",
     "QQQ": "QQQ",
-    "SMH": "半導體 ETF (SMH)",
-    "IGV": "軟件 ETF (IGV)",
-    "XLF": "金融 ETF (XLF)",
-    "XRT": "零售 ETF (XRT)",
+    **MACRO_CROSS_ASSET_TICKERS,
+    **{k: f"{v} ETF ({k})" for k, v in GICS_SECTOR_TICKERS.items()},
+    **{k: f"{v} ETF ({k})" for k, v in SUBSECTOR_ETF_TICKERS.items()},
     "NVDA": "Nvidia (NVDA)",
     "AMD": "AMD (AMD)",
     "AVGO": "Broadcom (AVGO)",

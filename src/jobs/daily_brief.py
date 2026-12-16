@@ -11,7 +11,14 @@ from typing import Any
 from src.charts.fear_greed_chart import render_fear_greed_chart
 from src.config import Config
 from src.data.fear_greed import FearGreedData, fetch_fear_greed
-from src.data.market_data import TickerSnapshot, fetch_daily_brief_snapshots, fetch_single_history
+from src.data.market_data import (
+    GICS_SECTOR_TICKERS,
+    MACRO_CROSS_ASSET_TICKERS,
+    SUBSECTOR_ETF_TICKERS,
+    TickerSnapshot,
+    fetch_daily_brief_snapshots,
+    fetch_single_history,
+)
 from src.data.news import NewsItem, fetch_market_news
 from src.discord_client import DiscordClient
 from src.llm_client import LLMClient
@@ -82,14 +89,29 @@ def _build_deterministic_brief(
         rut_verb = "升" if rut.change_pct >= 0 else "跌"
         p1_parts.append(f"羅素 2000 {rut_verb} {abs(rut.change_pct):.2f}% 收 {rut.close:,.2f}。")
 
-    # Paragraph 2: Macro / Yields / Top News
+    # Paragraph 2: Macro / Yields / Cross-Assets / Top News
     p2_parts: list[str] = []
+    tlt = snapshots.get("TLT")
+    gold = snapshots.get("GC=F") or snapshots.get("GLD")
+    btc = snapshots.get("BTC-USD")
     if tnx:
         bps = tnx.change * 100.0
         bps_dir = "高" if bps >= 0 else "低"
-        p2_parts.append(
-            f"債市方面，10 年期美債孳息收 {tnx.close:.3f}%，較前收{bps_dir}約 {abs(bps):.1f} 個基點。"
+        tlt_txt = (
+            f"，20 年+美債 ETF（TLT）{'升' if tlt.change_pct >= 0 else '跌'} {abs(tlt.change_pct):.2f}% 收 {tlt.close:.2f}"
+            if tlt
+            else ""
         )
+        p2_parts.append(
+            f"債市方面，10 年期美債孳息收 {tnx.close:.3f}%，較前收{bps_dir}約 {abs(bps):.1f} 個基點{tlt_txt}。"
+        )
+    cross_notes: list[str] = []
+    if gold:
+        cross_notes.append(f"黃金{'升' if gold.change_pct >= 0 else '跌'} {abs(gold.change_pct):.2f}% 報 {gold.close:,.1f}")
+    if btc:
+        cross_notes.append(f"比特幣{'升' if btc.change_pct >= 0 else '跌'} {abs(btc.change_pct):.2f}% 報 {btc.close:,.0f}")
+    if cross_notes:
+        p2_parts.append("跨資產方面，" + "，".join(cross_notes) + "。")
     if news_items:
         top_titles = "；".join(item.title for item in news_items[:3])
         p2_parts.append(f"市場焦點消息包括：{top_titles}。")
@@ -160,7 +182,7 @@ def _build_llm_brief(
         "1. 使用自然流暢嘅香港繁體書面／財經語氣（例如用「係」「嘅」「同」「收復失地」「點或」「基點」）。\n"
         "2. 嚴格分成 4 段：\n"
         "   第 1 段：三大指數收市、盤中高低走勢、SPY/DIA/QQQ 由上週收盤計升跌、羅素 2000。\n"
-        "   第 2 段：當日最重要宏觀／聯儲局／經濟數據／美債 10 年息（^TNX，注意數值本身已經係百分比，例如 4.250 代表 4.250%）消息。\n"
+        "   第 2 段：當日最重要宏觀／聯儲局／經濟數據／美債 10 年息（^TNX，數值已係百分比）與 TLT、黃金（GC=F）、比特幣（BTC-USD）走勢。\n"
         "   第 3 段：焦點領漲／異動板塊（如晶片／AI／能源）及個股表現與新聞催化。\n"
         "   第 4 段：回落或個別分化板塊（如軟件／大型科技／電動車）及焦點股表現與新聞催化。\n"
         "3. 所有股價、點數、百分比必須 100% 來自提供嘅 MARKET_DATA JSON，絕對唔可以自行編造任何數字或未提供嘅新聞事件。\n"
@@ -172,6 +194,100 @@ def _build_llm_brief(
         f"MARKET_NEWS:\n{json.dumps(news_payload, ensure_ascii=False)}"
     )
     return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.25, max_tokens=1500)
+
+
+def _dot(pct: float) -> str:
+    return "🟢" if pct >= 0 else "🔴"
+
+
+def _chunk_items(items: list[str], per_line: int = 3) -> list[str]:
+    return [
+        " ｜ ".join(items[i : i + per_line])
+        for i in range(0, len(items), per_line)
+    ]
+
+
+def _format_cross_asset_and_sectors_embed(
+    snapshots: dict[str, TickerSnapshot],
+) -> dict[str, Any]:
+    """Build compact Embed summarizing TLT, Gold, Oil, BTC, DXY, and Major/Sub-Sector ETFs."""
+    lines: list[str] = ["**跨資產指標**"]
+
+    # Row 1: Bonds & FX
+    bond_fx_items: list[str] = []
+    if "TLT" in snapshots:
+        s = snapshots["TLT"]
+        bond_fx_items.append(f"{_dot(s.change_pct)} TLT {s.close:.2f} ({s.change_pct:+.2f}%)")
+    if "^TNX" in snapshots:
+        s = snapshots["^TNX"]
+        bps = s.change * 100.0
+        bond_fx_items.append(f"10Y債息 {s.close:.3f}% ({bps:+.1f}bps)")
+    if "DX-Y.NYB" in snapshots:
+        s = snapshots["DX-Y.NYB"]
+        bond_fx_items.append(f"{_dot(s.change_pct)} DXY {s.close:.2f} ({s.change_pct:+.2f}%)")
+    if bond_fx_items:
+        lines.append(" ｜ ".join(bond_fx_items))
+
+    # Row 2: Metals & Oil
+    comm_items: list[str] = []
+    if "GC=F" in snapshots:
+        s = snapshots["GC=F"]
+        gld = snapshots.get("GLD")
+        gld_str = f" / GLD {gld.close:.2f}" if gld else ""
+        comm_items.append(f"{_dot(s.change_pct)} 黃金 {s.close:,.1f} ({s.change_pct:+.2f}%){gld_str}")
+    elif "GLD" in snapshots:
+        s = snapshots["GLD"]
+        comm_items.append(f"{_dot(s.change_pct)} GLD {s.close:.2f} ({s.change_pct:+.2f}%)")
+    if "SI=F" in snapshots:
+        s = snapshots["SI=F"]
+        comm_items.append(f"{_dot(s.change_pct)} 白銀 {s.close:.2f} ({s.change_pct:+.2f}%)")
+    if "CL=F" in snapshots:
+        s = snapshots["CL=F"]
+        comm_items.append(f"{_dot(s.change_pct)} 原油 {s.close:.2f} ({s.change_pct:+.2f}%)")
+    if comm_items:
+        lines.append(" ｜ ".join(comm_items))
+
+    # Row 3: Crypto
+    crypto_items: list[str] = []
+    if "BTC-USD" in snapshots:
+        s = snapshots["BTC-USD"]
+        crypto_items.append(f"{_dot(s.change_pct)} BTC {s.close:,.0f} ({s.change_pct:+.2f}%)")
+    if "ETH-USD" in snapshots:
+        s = snapshots["ETH-USD"]
+        crypto_items.append(f"{_dot(s.change_pct)} ETH {s.close:,.1f} ({s.change_pct:+.2f}%)")
+    if crypto_items:
+        lines.append(" ｜ ".join(crypto_items))
+
+    # Major 11 GICS Sector ETFs (sorted strongest -> weakest)
+    gics_rows = [
+        (sym, label, snapshots[sym])
+        for sym, label in GICS_SECTOR_TICKERS.items()
+        if sym in snapshots
+    ]
+    gics_rows.sort(key=lambda item: item[2].change_pct, reverse=True)
+    if gics_rows:
+        lines.extend(["", "**11 大標普板塊 ETF（強→弱）**"])
+        formatted = [f"{_dot(s.change_pct)} {label} {sym} {s.change_pct:+.2f}%" for sym, label, s in gics_rows]
+        lines.extend(_chunk_items(formatted, per_line=3))
+
+    # Sub-sector & Cap ETFs (sorted strongest -> weakest)
+    sub_rows = [
+        (sym, label, snapshots[sym])
+        for sym, label in SUBSECTOR_ETF_TICKERS.items()
+        if sym in snapshots
+    ]
+    sub_rows.sort(key=lambda item: item[2].change_pct, reverse=True)
+    if sub_rows:
+        lines.extend(["", "**細分主題／大小盤 ETF（強→弱）**"])
+        formatted = [f"{_dot(s.change_pct)} {label} {sym} {s.change_pct:+.2f}%" for sym, label, s in sub_rows]
+        lines.extend(_chunk_items(formatted, per_line=3))
+
+    desc = "\n".join(lines)[:4000]
+    return {
+        "title": "跨資產指標・大小板塊 ETF",
+        "description": desc,
+        "color": 0x22C55E,
+    }
 
 
 def _format_fg_vix_description(
@@ -273,6 +389,7 @@ def run_daily_brief(
         "description": brief_text[:4000],
         "color": 0x22C55E,
     }
+    embed_cross_sectors = _format_cross_asset_and_sectors_embed(snapshots)
     embed_fg = {
         "title": "Fear & Greed／VIX",
         "description": fg_vix_desc[:4000],
@@ -289,13 +406,14 @@ def run_daily_brief(
     )
     result = client.send(
         content=f"**美股每日速報 ｜ {trade_date}**",
-        embeds=[embed_brief, embed_fg],
+        embeds=[embed_brief, embed_cross_sectors, embed_fg],
         attachments=[fg_chart_path],
     )
     return {
         "skipped": False,
         "trade_date": trade_date,
         "fear_greed_score": fg.score_int,
+        "snapshots_count": len(snapshots),
         "chart": str(fg_chart_path),
         "discord_result": result,
     }

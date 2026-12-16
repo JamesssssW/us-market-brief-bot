@@ -269,3 +269,48 @@ FALLBACK_SP500_CORE: dict[str, str] = {
     "WMT": "Walmart Inc.",
     "XOM": "Exxon Mobil Corporation",
 }
+
+GICS_SECTOR_ETFS: dict[str, str] = {
+    "XLK": "Technology Select Sector SPDR",
+    "XLC": "Communication Services Select Sector",
+    "XLY": "Consumer Discretionary Select Sector",
+    "XLF": "Financial Select Sector SPDR",
+    "XLI": "Industrial Select Sector SPDR",
+    "XLE": "Energy Select Sector SPDR",
+    "XLB": "Materials Select Sector SPDR",
+    "XLV": "Health Care Select Sector SPDR",
+    "XLP": "Consumer Staples Select Sector",
+    "XLU": "Utilities Select Sector SPDR",
+    "XLRE": "Real Estate Select Sector SPDR",
+}
+
+SUBSECTOR_THEMATIC_ETFS: dict[str, str] = {
+    "IWM": "iShares Russell 2000 ETF",
+    "MDY": "SPDR S&P MidCap 400 ETF",
+    "SMH": "VanEck Semiconductor ETF",
+    "IGV": "iShares Expanded Tech-Software ETF",
+    "XBI": "SPDR S&P Biotech ETF",
+    "KRE": "SPDR S&P Regional Banking ETF",
+    "XRT": "SPDR S&P Retail ETF",
+    "XHB": "SPDR S&P Homebuilders ETF",
+    "XME": "SPDR S&P Metals & Mining ETF",
+    "GDX": "VanEck Gold Miners ETF",
+    "ARKK": "ARK Innovation ETF",
+    "CIBR": "First Trust NASDAQ Cybersecurity ETF",
+    "BOTZ": "Global X Robotics & AI ETF",
+    "ITA": "iShares U.S. Aerospace & Defense ETF",
+    "TAN": "Invesco Solar ETF",
+    "URA": "Global X Uranium ETF",
+    "KWEB": "KraneShares CSI China Internet ETF",
+    "USO": "United States Oil Fund",
+    "TLT": "iShares 20+ Year Treasury Bond ETF",
+    "GLD": "SPDR Gold Shares",
+    "SLV": "iShares Silver Trust",
+    "IBIT": "iShares Bitcoin Trust ETF",
+}
+
+ALL_SECTOR_ETFS: dict[str, str] = {
+    **GICS_SECTOR_ETFS,
+    **SUBSECTOR_THEMATIC_ETFS,
+}
+

@@ -2,8 +2,8 @@
 
 一套可透過 **GitHub Actions** 免費定時執行、並透過 **Discord Webhook** 自動推送三個專業美股分析頻道嘅自動化系統：
 
-1. **`#daily-brief`（美股每日速報）**：港式財經繁體收市短報（指數、美債、焦點板塊與個股）＋ CNN Fear & Greed 暗黑儀表盤圖表與 VIX 波動率剖析。
-2. **`#watchlist-stock`（動能回踩／突破掃股雷達）**：每日收市後掃描 **S&P 500 + Nasdaq-100 + 熱門 AI 股**（約 550+ 隻），篩選 IBD 相對強弱領先且 10/20/50/200 EMA 多頭排列嘅縮量回踩或放量突破股，按英文字母順序推送暗黑 K 線圖與一句英文短評。
+1. **`#daily-brief`（美股每日速報）**：港式財經繁體收市短報（指數、美債、焦點板塊與個股）＋ **跨資產指標（TLT、10年債息、DXY、黃金、白銀、WTI原油、BTC、ETH）與 11 大板塊／細分主題 ETF 強弱排行** ＋ CNN Fear & Greed 暗黑儀表盤圖表與 VIX 波動率剖析。
+2. **`#watchlist-stock`（動能回踩／突破掃股雷達）**：每日收市後掃描 **S&P 500 + Nasdaq-100 + 羅素 2000 + 熱門 AI 股 + 大小板塊 ETF**（約 1,700+ 隻），篩選 IBD 相對強弱領先且 10/20/50/200 EMA 多頭排列嘅縮量回踩或放量突破標的，按英文字母順序推送暗黑 K 線圖與一句英文短評。
 3. **`#usspy`（SPY 每日／每週交易觀察）**：程式自動計算 EMA、MACD 動能柱狀態、波段高低點下降／上升趨勢線（白色斜虛線）及支持／阻力區間（水平點線），輸出圖文一致嘅交易劇本。
 
 ---
@@ -12,12 +12,12 @@
 
 ```
 GitHub Actions (Cron 定時)
-   ├── yfinance ──▶ 指數 / VIX / 美債 / 550+ 美股池 OHLCV
+   ├── TradingView Scan + Yahoo v8 ──▶ 指數 / 跨資產 / 大小板塊 ETF / 1,700+ 美股池 OHLCV
    ├── CNN JSON API ──▶ Fear & Greed 原始讀數及歷史對比
    ├── RSS 聚合 (CNBC / MarketWatch / Google News) ──▶ 當日財經頭條
    ├── Python 技術分析與選股引擎 ──▶ EMA / MACD / Pivot 趨勢線 / RS 排名
    ├── Matplotlib 暗黑繪圖引擎 ──▶ K 線圖、趨勢線標註、Fear & Greed 儀表盤
-   ├── (可選) LLM REST API ──▶ Gemini / OpenAI / Claude 生成自然分析文案
+   ├── (可選) LLM REST API ──▶ Gemini / OpenAI / DeepSeek / Claude 生成自然分析文案
    └── Discord Webhook ──▶ 自動發送 Embed 卡片 + PNG 高清圖表
 ```
 

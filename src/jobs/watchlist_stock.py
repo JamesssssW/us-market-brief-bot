@@ -94,12 +94,17 @@ def run_watchlist(
 
     trade_date = latest_bar.strftime("%Y-%m-%d")
     universe = build_universe()
-    logger.info("Scanning %d stocks (S&P 500 + Nasdaq-100 + Hot AI)...", len(universe))
+    logger.info(
+        "Scanning universe (%d base SP500/NDX/Hot-AI/ETF + TradingView Russell 2000)...",
+        len(universe),
+    )
 
     prefilter = prefilter_universe_via_tv(universe, min_rs=config.watchlist_min_rs)
     precomputed_rs: dict[str, int] | None = None
+    scanned_universe_size = len(universe)
     if prefilter is not None:
         fetch_tickers, precomputed_rs, universe = prefilter
+        scanned_universe_size = max(len(universe), len(precomputed_rs))
     else:
         fetch_tickers = list(universe.keys())
 
@@ -116,7 +121,13 @@ def run_watchlist(
 
     if not candidates:
         logger.info("No stocks matched watchlist criteria on %s.", trade_date)
-        return {"skipped": False, "trade_date": trade_date, "matched": 0, "tickers": []}
+        return {
+            "skipped": False,
+            "trade_date": trade_date,
+            "universe_size": scanned_universe_size,
+            "matched": 0,
+            "tickers": [],
+        }
 
     llm = LLMClient(config)
     refined_notes = _refine_notes_with_llm(llm, candidates)
@@ -157,7 +168,7 @@ def run_watchlist(
     return {
         "skipped": False,
         "trade_date": trade_date,
-        "universe_size": len(universe),
+        "universe_size": scanned_universe_size,
         "downloaded": len(hist_map),
         "matched": len(sent_tickers),
         "tickers": sent_tickers,

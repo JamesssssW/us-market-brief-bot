@@ -197,3 +197,49 @@ def test_parse_yahoo_chart_json_split_adj_and_precomputed_rs() -> None:
     assert len(picks) == 1
     assert picks[0].rs_rank == 92
 
+
+def test_cross_asset_and_sectors_embed() -> None:
+    from src.data.market_data import TickerSnapshot
+    from src.jobs.daily_brief import _format_cross_asset_and_sectors_embed
+
+    def _snap(sym: str, name: str, close: float, pct: float, chg: float = 1.0) -> TickerSnapshot:
+        return TickerSnapshot(
+            ticker=sym,
+            name=name,
+            date="2026-12-15",
+            close=close,
+            prev_close=close - chg,
+            change=chg,
+            change_pct=pct,
+            high=close + 1,
+            low=close - 1,
+            intraday_low_pct=-0.5,
+            intraday_low_pts=-0.5,
+            wtd_pct=pct,
+            prev_week_close_date="2026-12-11",
+        )
+
+    snaps = {
+        "TLT": _snap("TLT", "20年+美債 ETF (TLT)", 81.50, 0.45),
+        "^TNX": _snap("^TNX", "10年期美債孳息", 4.831, -0.58, chg=-0.028),
+        "DX-Y.NYB": _snap("DX-Y.NYB", "美元指數 (DXY)", 106.57, 0.12),
+        "GC=F": _snap("GC=F", "黃金期貨 (Gold)", 3643.3, 1.15),
+        "GLD": _snap("GLD", "黃金 ETF (GLD)", 332.10, 1.10),
+        "BTC-USD": _snap("BTC-USD", "比特幣 (BTC)", 42965.0, -2.35),
+        "XLK": _snap("XLK", "科技 ETF (XLK)", 154.67, 1.20),
+        "XLE": _snap("XLE", "能源 ETF (XLE)", 57.01, -0.80),
+        "IWM": _snap("IWM", "羅素2000 ETF (IWM)", 257.32, 0.95),
+        "SMH": _snap("SMH", "半導體 ETF (SMH)", 417.95, 1.85),
+    }
+
+    embed = _format_cross_asset_and_sectors_embed(snaps)
+    desc = embed["description"]
+    assert embed["title"] == "跨資產指標・大小板塊 ETF"
+    assert len(desc) < 4000
+    assert "TLT 81.50 (+0.45%)" in desc
+    assert "黃金 3,643.3 (+1.15%) / GLD 332.10" in desc
+    assert "BTC 42,965 (-2.35%)" in desc
+    assert desc.index("XLK") < desc.index("XLE")
+    assert desc.index("SMH") < desc.index("IWM")
+
+

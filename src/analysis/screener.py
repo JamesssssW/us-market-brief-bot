@@ -9,6 +9,9 @@ import numpy as np
 import pandas as pd
 
 from src.analysis.technicals import add_indicators
+from src.data.fallback_universe import ALL_SECTOR_ETFS
+
+ETF_TICKERS = set(ALL_SECTOR_ETFS.keys())
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,8 @@ def screen_watchlist(
             continue
 
         rs = rs_ranks.get(sym, 0)
-        if rs < min_rs:
+        eff_min_rs = max(50, min_rs - 15) if sym in ETF_TICKERS else min_rs
+        if rs < eff_min_rs:
             continue
 
         ind = add_indicators(raw_df)

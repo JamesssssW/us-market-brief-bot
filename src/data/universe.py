@@ -10,6 +10,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from src.data.fallback_universe import (
+    ALL_SECTOR_ETFS,
     FALLBACK_NASDAQ100,
     FALLBACK_SP500_CORE,
     HOT_AI_STOCKS,
@@ -114,14 +115,16 @@ def _fetch_nasdaq100() -> dict[str, str]:
 
 def build_universe() -> dict[str, str]:
     """
-    Combine S&P 500 + Nasdaq-100 + curated Hot AI Stocks into a unified
-    sorted {ticker: company_name} mapping.
+    Combine S&P 500 + Nasdaq-100 + Hot AI Stocks + Major/Sub-Sector ETFs into
+    a unified sorted {ticker: company_name} mapping.
     """
     merged: dict[str, str] = {}
     merged.update(_fetch_sp500())
     for sym, name in _fetch_nasdaq100().items():
         merged.setdefault(sym, name)
     for sym, name in HOT_AI_STOCKS.items():
+        merged.setdefault(sym, name)
+    for sym, name in ALL_SECTOR_ETFS.items():
         merged.setdefault(sym, name)
 
     return dict(sorted(merged.items(), key=lambda kv: kv[0]))
