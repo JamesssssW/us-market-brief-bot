@@ -265,13 +265,13 @@ def _cluster_levels(
     return result
 
 
-def build_usspy_analysis(
+def build_usindex_analysis(
     df: pd.DataFrame,
     *,
     ticker: str = "SPY",
     display_bars: int = 125,
 ) -> dict[str, Any]:
-    """Compute complete technical metrics, chart overlays, and S/R zones for #usspy."""
+    """Compute complete technical metrics, chart overlays, and S/R zones for #usindex."""
     ind = add_indicators(df)
     vis = ind.iloc[-display_bars:].copy()
 

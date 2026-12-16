@@ -47,16 +47,15 @@ def _env_int(name: str, default: int) -> int:
 class Config:
     webhook_daily_brief: str
     webhook_watchlist: str
-    webhook_usspy: str
+    webhook_usindex: str
     gemini_api_key: str
     openai_api_key: str
     openai_base_url: str
     anthropic_api_key: str
     llm_provider: str
     llm_model: str
-    usspy_ticker: str
-    usspy_tickers: tuple[str, ...]
-    usspy_mode: str
+    usindex_tickers: tuple[str, ...]
+    usindex_mode: str
     watchlist_max_stocks: int
     watchlist_include_breakouts: bool
     watchlist_min_rs: int
@@ -68,14 +67,15 @@ def load_config() -> Config:
         os.getenv("DISCORD_WEBHOOK_URL", "").strip()
         or os.getenv("DISCORD_WEBHOOK_URL_2", "").strip()
     )
-    single_ticker = os.getenv("USSPY_TICKER", "").strip().upper()
-    tickers_raw = os.getenv("USSPY_TICKERS", "").strip()
+    tickers_raw = (
+        os.getenv("USINDEX_TICKERS", "").strip()
+        or os.getenv("USSPY_TICKERS", "").strip()
+        or os.getenv("USSPY_TICKER", "").strip()
+    )
     if tickers_raw:
-        usspy_tickers = tuple(t.strip().upper() for t in tickers_raw.split(",") if t.strip())
-    elif single_ticker:
-        usspy_tickers = (single_ticker,)
+        usindex_tickers = tuple(t.strip().upper() for t in tickers_raw.split(",") if t.strip())
     else:
-        usspy_tickers = ("SPY", "QQQ")
+        usindex_tickers = ("SPY", "QQQ")
 
     return Config(
         webhook_daily_brief=(
@@ -84,8 +84,10 @@ def load_config() -> Config:
         webhook_watchlist=(
             os.getenv("DISCORD_WEBHOOK_WATCHLIST", "").strip() or fallback_webhook
         ),
-        webhook_usspy=(
-            os.getenv("DISCORD_WEBHOOK_USSPY", "").strip() or fallback_webhook
+        webhook_usindex=(
+            os.getenv("DISCORD_WEBHOOK_USINDEX", "").strip()
+            or os.getenv("DISCORD_WEBHOOK_USSPY", "").strip()
+            or fallback_webhook
         ),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
@@ -93,9 +95,12 @@ def load_config() -> Config:
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         llm_provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
-        usspy_ticker=usspy_tickers[0],
-        usspy_tickers=usspy_tickers,
-        usspy_mode=os.getenv("USSPY_MODE", "daily").strip().lower() or "daily",
+        usindex_tickers=usindex_tickers,
+        usindex_mode=(
+            os.getenv("USINDEX_MODE", "").strip().lower()
+            or os.getenv("USSPY_MODE", "").strip().lower()
+            or "daily"
+        ),
         watchlist_max_stocks=_env_int("WATCHLIST_MAX_STOCKS", 12),
         watchlist_include_breakouts=_env_bool("WATCHLIST_INCLUDE_BREAKOUTS", True),
         watchlist_min_rs=_env_int("WATCHLIST_MIN_RS", 65),

@@ -4,7 +4,7 @@
 
 1. **`#daily-brief`（美股每日速報）**：港式財經繁體收市短報（指數、美債、焦點板塊與個股）＋ **跨資產指標（TLT、10年債息、DXY、黃金、白銀、WTI原油、BTC、ETH）與 11 大板塊／細分主題 ETF 強弱排行** ＋ CNN Fear & Greed 暗黑儀表盤圖表與 VIX 波動率剖析。
 2. **`#watchlist-stock`（動能回踩／突破掃股雷達）**：每日收市後掃描 **S&P 500 + Nasdaq-100 + 羅素 2000 + 熱門 AI 股 + 大小板塊 ETF**（約 1,700+ 隻），篩選 IBD 相對強弱領先且 10/20/50/200 EMA 多頭排列嘅縮量回踩或放量突破標的，按英文字母順序推送暗黑 K 線圖與一句英文短評。
-3. **`#usspy`（SPY 每日／每週交易觀察）**：程式自動計算 EMA、MACD 動能柱狀態、波段高低點下降／上升趨勢線（白色斜虛線）及支持／阻力區間（水平點線），輸出圖文一致嘅交易劇本。
+3. **`#usindex`（SPY & QQQ / NQ100 每日交易觀察）**：程式自動計算 EMA、MACD 動能柱狀態、波段高低點下降／上升趨勢線（白色斜虛線）及支持／阻力區間（水平點線），輸出圖文一致嘅交易劇本。
 
 ---
 
@@ -31,7 +31,7 @@ GitHub Actions (Cron 定時)
 喺你嘅 Discord Server 入面，分別進入以下三個頻道：
 1. `#daily-brief` → **編輯頻道** → **整合 (Integrations)** → **Webhooks** → **新 Webhook** → **複製 Webhook URL**
 2. `#watchlist-stock` → 重複以上步驟取得第 2 條 Webhook URL
-3. `#usspy` → 重複以上步驟取得第 3 條 Webhook URL
+3. `#usindex` → 重複以上步驟取得第 3 條 Webhook URL
 
 *(建議 Webhook 名稱都改做 `Alert`，就會同原版一樣顯示 `Alert [APP]`。)*
 
@@ -49,19 +49,19 @@ GitHub Actions (Cron 定時)
 | :--- | :--- | :--- |
 | `DISCORD_WEBHOOK_DAILY_BRIEF` | 必填 | `#daily-brief` 頻道嘅 Webhook URL |
 | `DISCORD_WEBHOOK_WATCHLIST` | 必填 | `#watchlist-stock` 頻道嘅 Webhook URL |
-| `DISCORD_WEBHOOK_USSPY` | 必填 | `#usspy` 頻道嘅 Webhook URL |
-| `GEMINI_API_KEY` | 選填（推薦） | Google Gemini API Key（用嚟潤飾 `#daily-brief` 港式財經短報、`#watchlist-stock` 短評同 `#usspy` 劇本） |
-| `OPENAI_API_KEY` | 選填 | 如果想改用 OpenAI / DeepSeek / OpenRouter，填呢個即可 |
-| `OPENAI_BASE_URL` | 選填 | 配合 OpenAI 相容端點用（例如 `https://api.deepseek.com/v1`） |
+| `DISCORD_WEBHOOK_USINDEX` | 必填 | `#usindex` 頻道嘅 Webhook URL |
+| `GEMINI_API_KEY` | 選填（推薦） | Google Gemini API Key（用嚟潤飾 `#daily-brief` 港式財經短報、`#watchlist-stock` 短評同 `#usindex` 劇本） |
+| `OPENAI_API_KEY` | 選填 | 如果想改用 OpenRouter / OpenAI / DeepSeek，填呢個即可 |
+| `OPENAI_BASE_URL` | 選填 | 配合 OpenAI 相容端點用（例如 `https://openrouter.ai/api/v1` 或 `https://api.deepseek.com/v1`） |
 | `ANTHROPIC_API_KEY` | 選填 | 如果想改用 Claude API |
 | `LLM_PROVIDER` | 選填 | 強制指定 `gemini` / `openai` / `anthropic` |
-| `LLM_MODEL` | 選填 | 自訂模型名稱（預設為 `gemini-2.5-flash` / `gpt-4o-mini` / `claude-3-5-haiku-latest`） |
+| `LLM_MODEL` | 選填 | 自訂模型名稱（例如 `openrouter/free` / `gpt-4o-mini`） |
 
 ---
 
 ### 步驟 4：喺 GitHub Actions 測試運行
 進入 Repo 嘅 **Actions** 分頁：
-1. 揀選 `Daily Brief (#daily-brief)`、`Watchlist Screener (#watchlist-stock)` 或 `SPY Analysis (#usspy)`。
+1. 揀選 `Daily Brief (#daily-brief)`、`Watchlist Screener (#watchlist-stock)` 或 `US Index Daily Analysis (#usindex)`。
 2. 點擊右邊 **Run workflow**：
    - **想先試效果唔發去 Discord**：勾選 `dry_run = true`，執行完可以喺頁面底部嘅 **Artifacts** 下載返生成嘅 PNG 圖表同 JSON 睇！
    - **想即刻發去 Discord**：保持 `dry_run = false`，`force = true`，點擊 **Run workflow** 即可喺頻道見到訊息！
@@ -71,7 +71,7 @@ GitHub Actions (Cron 定時)
 ## 自動排程時間（香港／澳門時間 HKT）
 
 - **Daily Brief**：週一至五 `22:00 UTC`（即香港時間週二至六 `06:00`）
-- **SPY Analysis**：每週一收市後 `22:15 UTC`（即香港時間週二 `06:15`；如果想改做每日跑，打開 `.github/workflows/usspy.yml` 將 cron 改為 `15 22 * * 1-5` 即可）
+- **US Index Daily Analysis（SPY & QQQ）**：週一至五 `22:15 UTC`（即香港時間週二至六 `06:15`）
 - **Watchlist Screener**：週一至五 `22:30 UTC`（即香港時間週二至六 `06:30`）
 
 *(系統內置美國假期檢查：若當日係美國公眾假期無開市，排程會自動跳過，唔會重覆推送。)*
@@ -88,7 +88,7 @@ cp .env.example .env  # 填入你的 Webhook 與 API Key
 
 # Dry-run 測試（只生成圖表與 JSON 至 output/，唔會發送至 Discord）
 python main.py daily-brief --dry-run --force
-python main.py usspy --dry-run --force --mode weekly
+python main.py usindex --dry-run --force --mode daily
 python main.py watchlist --dry-run --force --max-stocks 6
 
 # 實際發送至 Discord

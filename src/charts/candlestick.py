@@ -173,7 +173,7 @@ def render_candlestick_chart(
     ax_price.set_xlim(-1.5, n + 3.0)
     ax_price.set_ylabel("Price", color=TEXT_AXIS, fontsize=8.5, labelpad=8)
 
-    # Optional overlays (#usspy trendline & S/R level zones)
+    # Optional overlays (#usindex trendline & S/R level zones)
     if overlays:
         trendline = overlays.get("trendline")
         if trendline:

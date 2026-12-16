@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from src.analysis.screener import screen_watchlist
-from src.analysis.technicals import add_indicators, build_usspy_analysis, classify_macd_state
+from src.analysis.technicals import add_indicators, build_usindex_analysis, classify_macd_state
 from src.charts.candlestick import render_candlestick_chart
 from src.charts.fear_greed_chart import render_fear_greed_chart
 from src.data.fear_greed import FearGreedData
@@ -58,7 +58,7 @@ def test_macd_narrowing_not_death_cross() -> None:
     assert "並非已出現死叉" in state["summary_zh"]
 
 
-def test_usspy_analysis_trendline_and_chart(tmp_path: Path) -> None:
+def test_usindex_analysis_trendline_and_chart(tmp_path: Path) -> None:
     # Create 280 business days with an uptrend followed by a lower-high pullback
     n = 280
     base = np.linspace(550.0, 705.0, n)
@@ -70,7 +70,7 @@ def test_usspy_analysis_trendline_and_chart(tmp_path: Path) -> None:
     base[p2 - 3 : p2 + 4] += np.array([4, 9, 14, 20, 12, 6, 3])
     df = _make_synthetic_ohlcv(base)
 
-    analysis = build_usspy_analysis(df, ticker="SPY", display_bars=125)
+    analysis = build_usindex_analysis(df, ticker="SPY", display_bars=125)
     assert analysis["ticker"] == "SPY"
     assert analysis["trendline"] is not None
     assert analysis["trendline"]["kind"] == "descending_high"

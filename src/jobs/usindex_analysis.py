@@ -1,4 +1,4 @@
-"""Job 3: #usspy (SPY daily/weekly technical analysis + annotated chart)."""
+"""Job 3: #usindex (SPY & QQQ / NQ100 daily technical analysis + annotated charts)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from src.analysis.technicals import build_usspy_analysis
+from src.analysis.technicals import build_usindex_analysis
 from src.charts.candlestick import render_candlestick_chart
 from src.config import Config
 from src.data.market_data import fetch_single_history
@@ -141,26 +141,26 @@ def _build_llm_report(llm: LLMClient, analysis: dict[str, Any]) -> str | None:
     return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.15, max_tokens=1000)
 
 
-def run_usspy(
+def run_usindex(
     config: Config,
     *,
     dry_run: bool = False,
     force: bool = False,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run technical analysis on SPY & QQQ (NQ100) and send annotated charts."""
-    tickers = config.usspy_tickers or (config.usspy_ticker,)
-    report_mode = (mode or config.usspy_mode).lower()
+    """Run technical analysis on SPY & QQQ (NQ100) and send annotated charts to #usindex."""
+    tickers = config.usindex_tickers or ("SPY", "QQQ")
+    report_mode = (mode or config.usindex_mode).lower()
     mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
 
-    job_out = Path(config.output_dir) / "usspy"
+    job_out = Path(config.output_dir) / "usindex"
     job_out.mkdir(parents=True, exist_ok=True)
     llm = LLMClient(config)
     client = DiscordClient(
-        config.webhook_usspy,
+        config.webhook_usindex,
         dry_run=dry_run,
         output_dir=config.output_dir,
-        job_name="usspy",
+        job_name="usindex",
         username="Alert",
     )
 
@@ -171,10 +171,10 @@ def run_usspy(
         if idx == 0:
             should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
             if not should_run:
-                logger.info("Skipping usspy: %s", reason)
+                logger.info("Skipping usindex: %s", reason)
                 return {"skipped": True, "reason": reason}
 
-        analysis = build_usspy_analysis(df, ticker=ticker, display_bars=125)
+        analysis = build_usindex_analysis(df, ticker=ticker, display_bars=125)
         chart_name = f"{ticker.lower()}_chart.png"
         chart_path = render_candlestick_chart(
             analysis["df_with_indicators"],

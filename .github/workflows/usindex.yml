@@ -1,4 +1,4 @@
-name: "SPY & QQQ (NQ100) Daily Analysis (#usspy)"
+name: "US Index Daily Analysis (#usindex)"
 
 on:
   schedule:
@@ -23,7 +23,7 @@ on:
         default: true
 
 jobs:
-  usspy:
+  usindex:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -43,8 +43,9 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Run SPY & QQQ (NQ100) Technical Analysis job
+      - name: Run US Index (SPY & QQQ) Technical Analysis job
         env:
+          DISCORD_WEBHOOK_USINDEX: ${{ secrets.DISCORD_WEBHOOK_USINDEX }}
           DISCORD_WEBHOOK_USSPY: ${{ secrets.DISCORD_WEBHOOK_USSPY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -61,12 +62,12 @@ jobs:
           if [ "${{ github.event.inputs.force }}" = "true" ]; then
             FLAGS="$FLAGS --force"
           fi
-          python main.py usspy $FLAGS
+          python main.py usindex $FLAGS
 
       - name: Upload generated outputs (for dry-run / debugging)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: usspy-output
-          path: output/usspy/
+          name: usindex-output
+          path: output/usindex/
           if-no-files-found: ignore
