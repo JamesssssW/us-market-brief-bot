@@ -99,7 +99,9 @@ def load_config() -> Config:
         or fallback_webhook
     )
     wh_extra = os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
-    extra_jobs_raw = os.getenv("DISCORD_EXTRA_JOBS", "daily-brief,usindex,watchlist").strip().lower()
+    extra_jobs_raw = (
+        os.getenv("DISCORD_EXTRA_JOBS", "").strip() or "daily-brief,usindex,watchlist"
+    ).lower()
     extra_jobs = {j.strip() for j in extra_jobs_raw.split(",") if j.strip()}
 
     return Config(
