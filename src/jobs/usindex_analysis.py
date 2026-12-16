@@ -28,6 +28,7 @@ INDEX_NAMES = {
 DISPLAY_TITLES = {
     "SPY": "SPY",
     "QQQ": "QQQ (NQ100)",
+    "DIA": "DIA (DJI)",
 }
 
 
@@ -148,8 +149,8 @@ def run_usindex(
     force: bool = False,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run technical analysis on SPY & QQQ (NQ100) and send annotated charts to #usindex."""
-    tickers = config.usindex_tickers or ("SPY", "QQQ")
+    """Run technical analysis on SPY, QQQ (NQ100), and DIA (DJI) and send annotated charts to #usindex."""
+    tickers = config.usindex_tickers or ("SPY", "QQQ", "DIA")
     report_mode = (mode or config.usindex_mode).lower()
     mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
 
@@ -164,7 +165,7 @@ def run_usindex(
         username="Alert",
     )
 
-    reports: list[dict[str, Any]] = []
+    prepared: list[tuple[str, dict[str, Any], Path, str, dict[str, Any]]] = []
     for idx, ticker in enumerate(tickers):
         df = fetch_single_history(ticker, period="24mo")
         latest_bar = df.index[-1]
@@ -210,6 +211,10 @@ def run_usindex(
             "image": {"url": f"attachment://{chart_name}"},
             "footer": {"text": footer_text},
         }
+        prepared.append((ticker, analysis, chart_path, header, embed))
+
+    reports: list[dict[str, Any]] = []
+    for idx, (ticker, analysis, chart_path, header, embed) in enumerate(prepared):
         result = client.send(
             content=header,
             embeds=[embed],
@@ -224,7 +229,7 @@ def run_usindex(
                 "discord_result": result,
             }
         )
-        if not dry_run and idx < len(tickers) - 1:
+        if not dry_run and idx < len(prepared) - 1:
             time.sleep(1.0)
 
     return {
