@@ -104,29 +104,62 @@ class LLMClient:
         temperature: float,
         max_tokens: int,
     ) -> Optional[str]:
+        import time
+
         base = (self.config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
         url = f"{base}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.config.openai_api_key}",
             "Content-Type": "application/json",
         }
-        body = {
+        if "openrouter.ai" in base:
+            headers["HTTP-Referer"] = "https://github.com/JamesssssW/us-stock-discord-bot"
+            headers["X-Title"] = "US Stock Discord Bot"
+
+        body: dict[str, object] = {
             "model": self.model,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": max(max_tokens, 2000) if "openrouter.ai" in base else max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
         }
-        resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
-        resp.raise_for_status()
-        data = resp.json()
-        choices = data.get("choices") or []
-        if not choices:
-            return None
-        text = choices[0].get("message", {}).get("content", "").strip()
-        return text or None
+
+        last_err: Exception | None = None
+        for attempt in range(1, 4):
+            resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
+            if resp.status_code in (429, 502, 503, 504) and attempt < 3:
+                logger.warning(
+                    "OpenAI-compatible endpoint returned HTTP %d (attempt %d/3), retrying...",
+                    resp.status_code,
+                    attempt,
+                )
+                time.sleep(2.0 * attempt)
+                continue
+            if not resp.ok:
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                break
+            data = resp.json()
+            choices = data.get("choices") or []
+            if not choices:
+                return None
+            text = (choices[0].get("message", {}).get("content") or "").strip()
+            if text:
+                actual_model = data.get("model") or self.model
+                logger.info(
+                    "Generated copy via LLM (%s / %s, %d chars).",
+                    self.provider,
+                    actual_model,
+                    len(text),
+                )
+                return text
+            if attempt < 3:
+                time.sleep(1.5)
+
+        if last_err:
+            raise last_err
+        return None
 
     def _call_anthropic(
         self,
