@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +20,14 @@ logger = logging.getLogger(__name__)
 
 INDEX_NAMES = {
     "SPY": "SPDR S&P 500 ETF Trust",
-    "QQQ": "Invesco QQQ Trust",
+    "QQQ": "Invesco QQQ Trust (Nasdaq-100)",
     "DIA": "SPDR Dow Jones Industrial Average ETF",
     "IWM": "iShares Russell 2000 ETF",
+}
+
+DISPLAY_TITLES = {
+    "SPY": "SPY",
+    "QQQ": "QQQ (NQ100)",
 }
 
 
@@ -142,58 +148,14 @@ def run_usspy(
     force: bool = False,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run technical analysis on SPY (or configured ETF) and send annotated chart."""
-    ticker = config.usspy_ticker
+    """Run technical analysis on SPY & QQQ (NQ100) and send annotated charts."""
+    tickers = config.usspy_tickers or (config.usspy_ticker,)
     report_mode = (mode or config.usspy_mode).lower()
     mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
 
-    df = fetch_single_history(ticker, period="24mo")
-    latest_bar = df.index[-1]
-    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
-    if not should_run:
-        logger.info("Skipping usspy: %s", reason)
-        return {"skipped": True, "reason": reason}
-
-    analysis = build_usspy_analysis(df, ticker=ticker, display_bars=125)
-
     job_out = Path(config.output_dir) / "usspy"
     job_out.mkdir(parents=True, exist_ok=True)
-    chart_name = f"{ticker.lower()}_chart.png"
-    chart_path = render_candlestick_chart(
-        analysis["df_with_indicators"],
-        ticker=ticker,
-        company_name=INDEX_NAMES.get(ticker, ticker),
-        out_path=job_out / chart_name,
-        display_bars=125,
-        overlays=analysis["overlays"],
-    )
-
     llm = LLMClient(config)
-    report_text = _build_llm_report(llm, analysis)
-    if not report_text:
-        report_text = _build_deterministic_report(analysis)
-
-    trendline = analysis.get("trendline")
-    footer_text = (
-        trendline["footer_zh"]
-        if trendline
-        else "水平點線為程式自動識別之候選支持／阻力與關鍵 EMA 參考。"
-    )
-
-    header = (
-        f"**{ticker}｜{mode_label}**\n"
-        f"{analysis['date']} 美股收市\n"
-        f"收市 **{analysis['close']:.2f} ({analysis['change_pct']:+.2f}%)** "
-        f"｜高位 **{analysis['high']:.2f}** ｜低位 **{analysis['low']:.2f}**"
-    )
-    embed = {
-        "title": "🔍 交易觀察",
-        "description": report_text[:4000],
-        "color": 0x475569,
-        "image": {"url": f"attachment://{chart_name}"},
-        "footer": {"text": footer_text},
-    }
-
     client = DiscordClient(
         config.webhook_usspy,
         dry_run=dry_run,
@@ -201,16 +163,73 @@ def run_usspy(
         job_name="usspy",
         username="Alert",
     )
-    result = client.send(
-        content=header,
-        embeds=[embed],
-        attachments=[chart_path],
-    )
+
+    reports: list[dict[str, Any]] = []
+    for idx, ticker in enumerate(tickers):
+        df = fetch_single_history(ticker, period="24mo")
+        latest_bar = df.index[-1]
+        if idx == 0:
+            should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+            if not should_run:
+                logger.info("Skipping usspy: %s", reason)
+                return {"skipped": True, "reason": reason}
+
+        analysis = build_usspy_analysis(df, ticker=ticker, display_bars=125)
+        chart_name = f"{ticker.lower()}_chart.png"
+        chart_path = render_candlestick_chart(
+            analysis["df_with_indicators"],
+            ticker=ticker,
+            company_name=INDEX_NAMES.get(ticker, ticker),
+            out_path=job_out / chart_name,
+            display_bars=125,
+            overlays=analysis["overlays"],
+        )
+
+        report_text = _build_llm_report(llm, analysis)
+        if not report_text:
+            report_text = _build_deterministic_report(analysis)
+
+        trendline = analysis.get("trendline")
+        footer_text = (
+            trendline["footer_zh"]
+            if trendline
+            else "水平點線為程式自動識別之候選支持／阻力與關鍵 EMA 參考。"
+        )
+
+        display_title = DISPLAY_TITLES.get(ticker, ticker)
+        header = (
+            f"**{display_title}｜{mode_label}**\n"
+            f"{analysis['date']} 美股收市\n"
+            f"收市 **{analysis['close']:.2f} ({analysis['change_pct']:+.2f}%)** "
+            f"｜高位 **{analysis['high']:.2f}** ｜低位 **{analysis['low']:.2f}**"
+        )
+        embed = {
+            "title": "🔍 交易觀察",
+            "description": report_text[:4000],
+            "color": 0x475569,
+            "image": {"url": f"attachment://{chart_name}"},
+            "footer": {"text": footer_text},
+        }
+        result = client.send(
+            content=header,
+            embeds=[embed],
+            attachments=[chart_path],
+        )
+        reports.append(
+            {
+                "ticker": ticker,
+                "trade_date": analysis["date"],
+                "close": analysis["close"],
+                "chart": str(chart_path),
+                "discord_result": result,
+            }
+        )
+        if not dry_run and idx < len(tickers) - 1:
+            time.sleep(1.0)
+
     return {
         "skipped": False,
-        "ticker": ticker,
-        "trade_date": analysis["date"],
-        "close": analysis["close"],
-        "chart": str(chart_path),
-        "discord_result": result,
+        "mode": report_mode,
+        "tickers": list(tickers),
+        "reports": reports,
     }

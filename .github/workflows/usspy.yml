@@ -1,19 +1,18 @@
-name: "SPY Analysis (#usspy)"
+name: "SPY & QQQ (NQ100) Daily Analysis (#usspy)"
 
 on:
   schedule:
-    # Weekly after Monday US close (22:15 UTC Mon = Tue 06:15 HKT).
-    # Want daily instead? Change cron below to: "15 22 * * 1-5"
-    - cron: "15 22 * * 1"
+    # Daily after US market close (22:15 UTC Mon-Fri = Tue-Sat 06:15 HKT/MOT)
+    - cron: "15 22 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
         description: "Report title mode"
         type: choice
         options:
-          - weekly
           - daily
-        default: weekly
+          - weekly
+        default: daily
       dry_run:
         description: "Dry run (save chart & JSON without sending to Discord)"
         type: boolean
@@ -44,7 +43,7 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Run SPY Technical Analysis job
+      - name: Run SPY & QQQ (NQ100) Technical Analysis job
         env:
           DISCORD_WEBHOOK_USSPY: ${{ secrets.DISCORD_WEBHOOK_USSPY }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
@@ -55,7 +54,7 @@ jobs:
           LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
         run: |
-          FLAGS="--mode ${{ github.event.inputs.mode || 'weekly' }}"
+          FLAGS="--mode ${{ github.event.inputs.mode || 'daily' }}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             FLAGS="$FLAGS --dry-run"
           fi
