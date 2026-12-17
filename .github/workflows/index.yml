@@ -2,8 +2,8 @@ name: "Index Daily Analysis (#index)"
 
 on:
   schedule:
-    # Daily after US market close (22:15 UTC Mon-Fri = Tue-Sat 06:15 HKT/MOT)
-    - cron: "15 22 * * 1-5"
+    # Daily after US market close (22:19 UTC Mon-Fri = Tue-Sat 06:19 HKT/MOT, off-peak minute)
+    - cron: "19 22 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:

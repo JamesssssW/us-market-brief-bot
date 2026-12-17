@@ -2,8 +2,8 @@ name: "Daily Brief (#daily-brief)"
 
 on:
   schedule:
-    # 22:00 UTC Mon-Fri = 06:00 HKT Tue-Sat (after US market close year-round)
-    - cron: "0 22 * * 1-5"
+    # 22:07 UTC Mon-Fri = 06:07 HKT/MOT Tue-Sat (off-peak minute to avoid GitHub Actions :00 drops)
+    - cron: "7 22 * * 1-5"
   workflow_dispatch:
     inputs:
       dry_run:

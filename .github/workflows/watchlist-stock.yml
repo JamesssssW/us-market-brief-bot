@@ -2,8 +2,8 @@ name: "Watchlist Screener (#watchlist-stock)"
 
 on:
   schedule:
-    # 22:30 UTC Mon-Fri = 06:30 HKT Tue-Sat (matches 06:30 HKT post-close scan)
-    - cron: "30 22 * * 1-5"
+    # 22:37 UTC Mon-Fri = 06:37 HKT/MOT Tue-Sat (off-peak minute to avoid GitHub Actions :30 drops)
+    - cron: "37 22 * * 1-5"
   workflow_dispatch:
     inputs:
       dry_run:
