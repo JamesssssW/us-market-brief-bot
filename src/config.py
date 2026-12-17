@@ -48,7 +48,7 @@ class Config:
     webhook_daily_brief: str
     webhook_watchlist: str
     webhook_index: str
-    webhook_extra: str
+    webhook_sync_all: str
     webhooks_daily_brief: tuple[str, ...]
     webhooks_watchlist: tuple[str, ...]
     webhooks_index: tuple[str, ...]
@@ -100,27 +100,32 @@ def load_config() -> Config:
         or os.getenv("DISCORD_WEBHOOK_USSPY", "").strip()
         or fallback_webhook
     )
-    wh_extra = os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
-    extra_jobs_raw = (
-        os.getenv("DISCORD_EXTRA_JOBS", "").strip() or "daily-brief,index,watchlist"
+    wh_sync_all = (
+        os.getenv("DISCORD_WEBHOOK_SYNC_ALL", "").strip()
+        or os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
+    )
+    sync_jobs_raw = (
+        os.getenv("DISCORD_SYNC_ALL_JOBS", "").strip()
+        or os.getenv("DISCORD_EXTRA_JOBS", "").strip()
+        or "daily-brief,index,watchlist"
     ).lower()
-    extra_jobs = {j.strip() for j in extra_jobs_raw.split(",") if j.strip()}
+    sync_jobs = {j.strip() for j in sync_jobs_raw.split(",") if j.strip()}
 
     return Config(
         webhook_daily_brief=wh_daily,
         webhook_watchlist=wh_watch,
         webhook_index=wh_index,
-        webhook_extra=wh_extra,
+        webhook_sync_all=wh_sync_all,
         webhooks_daily_brief=_merge_webhooks(
-            wh_daily, wh_extra, include_extra=("daily-brief" in extra_jobs or "all" in extra_jobs)
+            wh_daily, wh_sync_all, include_extra=("daily-brief" in sync_jobs or "all" in sync_jobs)
         ),
         webhooks_watchlist=_merge_webhooks(
-            wh_watch, wh_extra, include_extra=("watchlist" in extra_jobs or "all" in extra_jobs)
+            wh_watch, wh_sync_all, include_extra=("watchlist" in sync_jobs or "all" in sync_jobs)
         ),
         webhooks_index=_merge_webhooks(
             wh_index,
-            wh_extra,
-            include_extra=bool(extra_jobs & {"index", "usindex", "usspy", "all"}),
+            wh_sync_all,
+            include_extra=bool(sync_jobs & {"index", "usindex", "usspy", "all"}),
         ),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),

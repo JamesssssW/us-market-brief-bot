@@ -43,8 +43,8 @@ jobs:
       - name: Run Watchlist Screener job
         env:
           DISCORD_WEBHOOK_WATCHLIST: ${{ secrets.DISCORD_WEBHOOK_WATCHLIST }}
-          DISCORD_WEBHOOK_EXTRA: ${{ secrets.DISCORD_WEBHOOK_EXTRA }}
-          DISCORD_EXTRA_JOBS: ${{ secrets.DISCORD_EXTRA_JOBS }}
+          DISCORD_WEBHOOK_SYNC_ALL: ${{ secrets.DISCORD_WEBHOOK_SYNC_ALL }}
+          DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
