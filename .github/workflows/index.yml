@@ -46,7 +46,7 @@ jobs:
       - name: Run US & HK Index Technical Analysis job
         env:
           DISCORD_WEBHOOK_INDEX: ${{ secrets.DISCORD_WEBHOOK_INDEX }}
-          DISCORD_WEBHOOK_SYNC_ALL: ${{ secrets.DISCORD_WEBHOOK_SYNC_ALL }}
+          DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
           DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
