@@ -199,18 +199,32 @@ def prefilter_universe_via_tv(
             continue
         close_f = float(close)
         avg_vol_f = float(avg_vol)
-        e10_f = float(e10)
+        e10_f, e20_f, e50_f, e200_f = float(e10), float(e20), float(e50), float(e200)
         if close_f < 15.0 or avg_vol_f < 250_000 or (close_f * avg_vol_f) < 12_000_000:
             continue
-        if e10_f > float(e20) > float(e50) > float(e200):
+        # Anti-chasing extension caps (not stretched far above EMA50 / EMA200 or parabolic 3M run)
+        if close_f > e50_f * 1.13 or close_f > e200_f * 1.36:
+            continue
+        perf_3m = rec.get("Perf.3M")
+        if perf_3m is not None and float(perf_3m) > 48.0:
+            continue
+
+        # Allow full stack (EMA10>20>50>200) or 50EMA pullback structure (EMA20>50>200)
+        if e20_f > e50_f > e200_f:
             if is_etf:
                 etf_candidates.append(sym)
             else:
-                dist_ema10_pct = abs(close_f - e10_f) / max(e10_f, 1e-6) * 100.0
+                dist_ema20_pct = abs(close_f - e20_f) / max(e20_f, 1e-6) * 100.0
+                dist_ema50_pct = max(0.0, (close_f - e50_f) / max(e50_f, 1e-6) * 100.0)
                 vol = float(rec.get("volume") or avg_vol_f)
                 vol_ratio = vol / max(avg_vol_f, 1.0)
-                # Rank tighter 10EMA pullbacks / lower relative volume + higher RS first
-                rank_score = rs * 0.6 - dist_ema10_pct * 8.0 + (1.0 - min(vol_ratio, 1.5)) * 12.0
+                # Prefer tight pullbacks near EMA10/20/50 with low extension and lighter volume
+                rank_score = (
+                    rs * 0.45
+                    - dist_ema20_pct * 5.0
+                    - dist_ema50_pct * 3.0
+                    + (1.0 - min(vol_ratio, 1.5)) * 14.0
+                )
                 stock_candidates.append((rank_score, sym))
 
     etf_candidates.sort()
@@ -219,7 +233,7 @@ def prefilter_universe_via_tv(
     selected = sorted(set(etf_candidates + [sym for _, sym in stock_candidates[:stock_budget]]))
 
     logger.info(
-        "TradingView pre-filter scanned %d symbols (incl. Russell 2000 & ETFs) -> %d EMA-stacked candidates (%d ETFs + %d stocks, capped at %d).",
+        "TradingView pre-filter scanned %d symbols (incl. Russell 2000 & ETFs) -> %d non-extended candidates (%d ETFs + %d stocks, capped at %d).",
         len(dedup),
         len(etf_candidates) + len(stock_candidates),
         len(etf_candidates),

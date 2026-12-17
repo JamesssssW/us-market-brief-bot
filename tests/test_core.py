@@ -255,4 +255,31 @@ def test_multi_webhook_dedup(tmp_path: Path) -> None:
     assert res["webhook_targets"] == 2
 
 
+def test_anti_chasing_filter_rejects_parabolic_stock() -> None:
+    n = 260
+    # Steady moderate uptrend (passes anti-chasing filter)
+    steady = np.linspace(100.0, 128.0, n)
+    steady[-1] = steady[-2] * 0.992
+    # Parabolic rocket (+80% in last 30 days -> must be rejected!)
+    rocket = np.linspace(100.0, 120.0, n)
+    rocket[-30:] = np.linspace(120.0, 220.0, 30)
+    rocket[-1] = rocket[-2] * 0.995
+    vols = np.full(n, 2_500_000.0)
+    vols[-1] = 1_200_000.0
+
+    picks = screen_watchlist(
+        {
+            "STEADY": _make_synthetic_ohlcv(steady, volumes=vols),
+            "ROCKET": _make_synthetic_ohlcv(rocket, volumes=vols),
+        },
+        {"STEADY": "Steady Co", "ROCKET": "Rocket Co"},
+        min_rs=60,
+        precomputed_rs_ranks={"STEADY": 80, "ROCKET": 99},
+    )
+    tickers = [p.ticker for p in picks]
+    assert "STEADY" in tickers
+    assert "ROCKET" not in tickers
+
+
+
 

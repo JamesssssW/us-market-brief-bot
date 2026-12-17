@@ -77,6 +77,46 @@ def _refine_notes_with_llm(
     return {}
 
 
+SETUP_LABELS_ZH = {
+    "pullback_10ema": "10EMA回踩",
+    "pullback_20ema": "20EMA回踩",
+    "pullback_50ema": "50EMA回踩",
+    "pullback_high": "高位縮量回調",
+    "breakout": "放量突破",
+}
+
+
+def _build_criteria_summary_embed(
+    *,
+    trade_date: str,
+    universe_size: int,
+    min_rs: int,
+    candidates: list[ScreenerCandidate],
+) -> dict[str, Any]:
+    picks_line = "、".join(
+        f"`{c.ticker}` ({SETUP_LABELS_ZH.get(c.setup_type, c.setup_type)})"
+        for c in candidates
+    )
+    desc = "\n".join(
+        [
+            f"**掃描範圍**：S&P 500 + Nasdaq-100 + 羅素 2000 + 熱門 AI 股 + 大小板塊 ETF（共 {universe_size:,} 隻）",
+            "",
+            "**選股條件（防追高版）**",
+            "・**流動性**：股價 ≥ $15、20 日均量 ≥ 30 萬股、日均成交額 ≥ $1,500 萬",
+            f"・**趨勢與強弱**：多頭排列（`EMA20 > EMA50 > EMA200` 且 `EMA50` 向上）、IBD RS ≥ {min_rs}（ETF ≥ {max(50, min_rs - 15)}）",
+            "・**防追高上限**：收市 ≤ `EMA50` +12%、≤ `EMA200` +35%；近 1 個月升幅 ≤ 22%、近 3 個月 ≤ 45%",
+            "・**入場形態**：縮量回踩 `10EMA / 20EMA / 50EMA`、近 10 日高位縮量回調（1.5%–7.5%），或未過熱之放量突破 20 日高位（≥1.3x 均量）",
+            "",
+            f"**今日入選（{len(candidates)} 隻，A→Z）**：{picks_line}",
+        ]
+    )
+    return {
+        "title": f"📋 Watchlist 選股條件與名單 ｜ {trade_date}",
+        "description": desc[:4000],
+        "color": 0x22C55E,
+    }
+
+
 def run_watchlist(
     config: Config,
     *,
@@ -84,7 +124,7 @@ def run_watchlist(
     force: bool = False,
     max_stocks: int | None = None,
 ) -> dict[str, Any]:
-    """Scan S&P 500 + Nasdaq-100 + Hot AI Stocks and post charts alphabetically."""
+    """Scan S&P 500 + Nasdaq-100 + Hot AI + Russell 2000 + ETFs and post charts alphabetically."""
     spy_df = fetch_single_history("SPY", period="1mo")
     latest_bar = spy_df.index[-1]
     should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
@@ -141,6 +181,17 @@ def run_watchlist(
         job_name="watchlist",
         username="Alert",
     )
+
+    # Send screening criteria & matched list summary card first
+    summary_embed = _build_criteria_summary_embed(
+        trade_date=trade_date,
+        universe_size=scanned_universe_size,
+        min_rs=config.watchlist_min_rs,
+        candidates=candidates,
+    )
+    client.send(embeds=[summary_embed])
+    if not dry_run:
+        time.sleep(0.8)
 
     sent_tickers: list[str] = []
     for idx, cand in enumerate(candidates):

@@ -115,9 +115,24 @@ def screen_watchlist(
         if close < 15.0 or vol_ma20 < 300_000 or (close * vol_ma20) < 15_000_000:
             continue
 
-        # Stacked EMA uptrend filter
-        if not (ema10 > ema20 > ema50 > ema200 and ema50 > ema50_10d_ago):
+        # Anti-chasing extension caps: avoid stocks already stretched far above EMA50/EMA200
+        ext_ema50_pct = (close - ema50) / max(ema50, 1e-6) * 100.0
+        ext_ema200_pct = (close - ema200) / max(ema200, 1e-6) * 100.0
+        if ext_ema50_pct > 12.0 or ext_ema200_pct > 35.0:
             continue
+
+        # Limit recent parabolic runs (1-month <= 22%, 3-month <= 45%)
+        close_1m_ago = float(ind["Close"].iloc[-22]) if len(ind) >= 22 else close
+        close_3m_ago = float(ind["Close"].iloc[-64]) if len(ind) >= 64 else close
+        ret_1m_pct = (close / close_1m_ago - 1.0) * 100.0 if close_1m_ago > 0 else 0.0
+        ret_3m_pct = (close / close_3m_ago - 1.0) * 100.0 if close_3m_ago > 0 else 0.0
+        if ret_1m_pct > 22.0 or ret_3m_pct > 45.0:
+            continue
+
+        # Base uptrend structure: EMA20 > EMA50 > EMA200 and rising EMA50
+        if not (ema20 > ema50 > ema200 and ema50 > ema50_10d_ago):
+            continue
+        full_stack = ema10 > ema20 > ema50 > ema200
 
         chg_pct = ((close - prev_close) / prev_close * 100.0) if prev_close else 0.0
         vol_ratio_ma20 = (vol / vol_ma20) if vol_ma20 > 0 else 1.0
@@ -137,22 +152,53 @@ def screen_watchlist(
         setup_type: str | None = None
         note: str = ""
         score: float = 0.0
+        low_ext_bonus = max(0.0, 12.0 - max(0.0, ext_ema50_pct)) * 1.8
 
-        # Setup 1: Sitting on or pulling back into the 10EMA on lighter volume
+        # Setup 1: Sitting on or pulling back into the 10EMA on lighter volume (full stack, non-extended)
         dist_ema10_pct = (close - ema10) / ema10 * 100.0
-        low_near_ema10 = low <= ema10 * 1.015
-        close_near_ema10 = -1.6 <= dist_ema10_pct <= 2.2
-        if low_near_ema10 and close_near_ema10 and lighter_vol and chg_pct >= -4.5:
+        dist_ema20_pct = (close - ema20) / ema20 * 100.0
+        dist_ema50_pct = (close - ema50) / ema50 * 100.0
+
+        if (
+            full_stack
+            and low <= ema10 * 1.015
+            and -1.6 <= dist_ema10_pct <= 2.2
+            and lighter_vol
+            and chg_pct >= -4.5
+        ):
             setup_type = "pullback_10ema"
             if abs(dist_ema10_pct) <= 0.65:
                 note = "Pullback sitting on the 10EMA on lighter volume."
             else:
                 note = "Pullback into the 10EMA on lighter volume."
-            score = rs * 1.2 + (1.0 - min(vol_ratio_ma20, 1.2)) * 25.0 + (2.5 - abs(dist_ema10_pct)) * 6.0
+            score = rs * 0.9 + low_ext_bonus + (1.0 - min(vol_ratio_ma20, 1.2)) * 25.0 + (2.5 - abs(dist_ema10_pct)) * 6.0
 
-        # Setup 2: Controlled pullback from a recent 10-day high on lighter volume
+        # Setup 2: Pullback into the 20EMA on lighter volume
         elif (
-            1 <= high_bars_ago <= 6
+            low <= ema20 * 1.015
+            and -1.8 <= dist_ema20_pct <= 2.2
+            and lighter_vol
+            and chg_pct >= -4.5
+        ):
+            setup_type = "pullback_20ema"
+            note = "Pullback into the 20EMA on lighter volume; uptrend intact."
+            score = rs * 0.9 + low_ext_bonus + (1.0 - min(vol_ratio_ma20, 1.2)) * 26.0 + (2.5 - abs(dist_ema20_pct)) * 6.0 + 4.0
+
+        # Setup 3: Pullback testing the rising 50EMA on lighter volume
+        elif (
+            low <= ema50 * 1.018
+            and -1.5 <= dist_ema50_pct <= 2.5
+            and lighter_vol
+            and chg_pct >= -4.5
+        ):
+            setup_type = "pullback_50ema"
+            note = "Pullback testing the rising 50EMA on lighter volume."
+            score = rs * 0.85 + low_ext_bonus + (1.0 - min(vol_ratio_ma20, 1.2)) * 26.0 + (2.5 - abs(dist_ema50_pct)) * 6.0 + 5.0
+
+        # Setup 4: Controlled pullback from a recent 10-day high on lighter volume
+        elif (
+            full_stack
+            and 1 <= high_bars_ago <= 6
             and 1.5 <= pullback_from_high_pct <= 7.5
             and close >= ema20 * 0.99
             and vol_ratio_ma20 <= 0.95
@@ -164,10 +210,10 @@ def screen_watchlist(
                 f"Pullback from the {high_date_md} high on lighter volume; "
                 "10/20/50 EMA still stacked."
             )
-            score = rs * 1.15 + (1.0 - min(vol_ratio_ma20, 1.2)) * 22.0 + 5.0
+            score = rs * 0.85 + low_ext_bonus + (1.0 - min(vol_ratio_ma20, 1.2)) * 22.0 + 4.0
 
-        # Setup 3: High-volume 20-day breakout
-        elif include_breakouts:
+        # Setup 5: Non-extended high-volume 20-day breakout
+        elif include_breakouts and full_stack:
             prior_20_high = float(ind["High"].iloc[-21:-1].max())
             day_range = max(high - low, 1e-6)
             close_pos = (close - low) / day_range
@@ -180,9 +226,9 @@ def screen_watchlist(
                 setup_type = "breakout"
                 note = (
                     f"Breakout above 20-day high on {vol_ratio_ma20:.1f}x average volume; "
-                    "10/20/50 EMA stacked."
+                    "not extended above 50EMA."
                 )
-                score = rs * 1.1 + min(vol_ratio_ma20, 3.0) * 12.0
+                score = rs * 0.85 + low_ext_bonus + min(vol_ratio_ma20, 3.0) * 10.0
 
         if setup_type is None:
             continue
