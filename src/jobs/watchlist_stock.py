@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from src.analysis.screener import ScreenerCandidate, screen_watchlist
+from src.analysis.technicals import build_stock_sr_overlays
 from src.charts.candlestick import render_candlestick_chart
 from src.config import Config
 from src.data.market_data import fetch_batch_history, fetch_single_history
@@ -202,14 +203,22 @@ def run_watchlist(
         elif note.upper().startswith(f"{cand.ticker} "):
             note = note[len(cand.ticker) + 1 :].strip()
 
+        sr_info = build_stock_sr_overlays(cand.df_with_indicators, display_bars=125)
         chart_path = render_candlestick_chart(
             cand.df_with_indicators,
             ticker=cand.ticker,
             company_name=cand.company_name,
             out_path=job_out / f"{cand.ticker}.png",
             display_bars=125,
+            overlays=sr_info["overlays"],
         )
-        message_text = f"{cand.ticker} - {note}"
+        sr_tags: list[str] = []
+        if sr_info["resistance"]:
+            sr_tags.append(f"R `{sr_info['resistance']}`")
+        if sr_info["support"]:
+            sr_tags.append(f"S `{sr_info['support']}`")
+        sr_suffix = f" ｜ {' / '.join(sr_tags)}" if sr_tags else ""
+        message_text = f"{cand.ticker} - {note}{sr_suffix}"
         client.send(content=message_text, attachments=[chart_path])
         sent_tickers.append(cand.ticker)
 

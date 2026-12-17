@@ -416,3 +416,91 @@ def build_usindex_analysis(
         "overlays": overlays,
         "df_with_indicators": ind,
     }
+
+
+def build_stock_sr_overlays(
+    df: pd.DataFrame,
+    *,
+    display_bars: int = 125,
+) -> dict[str, Any]:
+    """
+    Compute prior-high resistance (前頂阻力 R) and prior-high-turned-support / swing-low
+    support (支持 S) overlays for individual #watchlist-stock charts.
+    """
+    vis = df.iloc[-display_bars:].copy()
+    if len(vis) < 25:
+        return {"overlays": None, "resistance": None, "support": None}
+
+    close = float(vis["Close"].iloc[-1])
+    highs = vis["High"].to_numpy(dtype=float)
+    lows = vis["Low"].to_numpy(dtype=float)
+    n = len(vis)
+    scan_start = max(0, n - 90)
+
+    high_pivots = [i for i in find_pivots(highs, window=4, exclude_tail=2, mode="high") if i >= scan_start]
+    low_pivots = [i for i in find_pivots(lows, window=4, exclude_tail=2, mode="low") if i >= scan_start]
+
+    res_candidates: list[tuple[float, str]] = [
+        (float(highs[i]), "前頂") for i in high_pivots if highs[i] > close * 1.003
+    ]
+    # Also include 20-day and 60-day prior highs if above close
+    for lb in (20, 60):
+        if n > lb + 1:
+            ph = float(np.max(highs[-(lb + 1) : -1]))
+            if ph > close * 1.003:
+                res_candidates.append((ph, "前頂"))
+
+    sup_candidates: list[tuple[float, str]] = []
+    # Classic resistance-turned-support (前頂轉支持) + confirmed swing lows below close
+    for i in high_pivots:
+        if close * 0.86 <= highs[i] <= close * 0.996:
+            sup_candidates.append((float(highs[i]), "前頂支持"))
+    for i in low_pivots:
+        if close * 0.86 <= lows[i] <= close * 0.996:
+            sup_candidates.append((float(lows[i]), "波段支持"))
+
+    res_zones = [
+        z for z in _cluster_levels(res_candidates, tol_pct=0.004)
+        if close * 1.003 < z.mid <= close * 1.15
+    ]
+    res_zones.sort(key=lambda z: z.mid)
+
+    sup_zones = [
+        z for z in _cluster_levels(sup_candidates, tol_pct=0.004)
+        if close * 0.86 <= z.mid < close * 0.996
+    ]
+    sup_zones.sort(key=lambda z: z.mid, reverse=True)
+
+    chart_levels: list[dict[str, Any]] = []
+    r_text: str | None = None
+    s_text: str | None = None
+
+    if res_zones:
+        r1 = res_zones[0]
+        r_text = r1.format_price()
+        chart_levels.append(
+            {
+                "price": r1.mid,
+                "label": f"R {r_text}",
+                "color": "#f59e0b",
+                "style": ":",
+            }
+        )
+    if sup_zones:
+        s1 = sup_zones[0]
+        s_text = s1.format_price()
+        chart_levels.append(
+            {
+                "price": s1.mid,
+                "label": f"S {s_text}",
+                "color": "#38bdf8",
+                "style": ":",
+            }
+        )
+
+    return {
+        "overlays": {"levels": chart_levels} if chart_levels else None,
+        "resistance": r_text,
+        "support": s_text,
+    }
+
