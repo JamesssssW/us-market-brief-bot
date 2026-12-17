@@ -49,6 +49,7 @@ class Config:
     webhook_watchlist: str
     webhook_index: str
     webhook_daily_brief_2: str
+    webhook_watchlist_2: str
     webhooks_daily_brief: tuple[str, ...]
     webhooks_watchlist: tuple[str, ...]
     webhooks_index: tuple[str, ...]
@@ -105,6 +106,7 @@ def load_config() -> Config:
         or os.getenv("DISCORD_WEBHOOK_SYNC_ALL", "").strip()
         or os.getenv("DISCORD_WEBHOOK_EXTRA", "").strip()
     )
+    wh_watch_2 = os.getenv("DISCORD_WEBHOOK_WATCHLIST_2", "").strip()
     sync_jobs_raw = (
         os.getenv("DISCORD_SYNC_ALL_JOBS", "").strip()
         or os.getenv("DISCORD_EXTRA_JOBS", "").strip()
@@ -112,17 +114,24 @@ def load_config() -> Config:
     ).lower()
     sync_jobs = {j.strip() for j in sync_jobs_raw.split(",") if j.strip()}
 
+    webhooks_watchlist = (
+        _merge_webhooks(wh_watch, wh_watch_2, include_extra=True)
+        if wh_watch_2
+        else _merge_webhooks(
+            wh_watch, wh_daily_2, include_extra=("watchlist" in sync_jobs or "all" in sync_jobs)
+        )
+    )
+
     return Config(
         webhook_daily_brief=wh_daily,
         webhook_watchlist=wh_watch,
         webhook_index=wh_index,
         webhook_daily_brief_2=wh_daily_2,
+        webhook_watchlist_2=wh_watch_2,
         webhooks_daily_brief=_merge_webhooks(
             wh_daily, wh_daily_2, include_extra=("daily-brief" in sync_jobs or "all" in sync_jobs)
         ),
-        webhooks_watchlist=_merge_webhooks(
-            wh_watch, wh_daily_2, include_extra=("watchlist" in sync_jobs or "all" in sync_jobs)
-        ),
+        webhooks_watchlist=webhooks_watchlist,
         webhooks_index=_merge_webhooks(
             wh_index,
             wh_daily_2,
