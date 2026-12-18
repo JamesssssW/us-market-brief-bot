@@ -498,9 +498,17 @@ def build_stock_sr_overlays(
             }
         )
 
+    trendline = _find_best_trendline(vis)
+    overlays: dict[str, Any] = {}
+    if chart_levels:
+        overlays["levels"] = chart_levels
+    if trendline:
+        overlays["trendline"] = trendline
+
     return {
-        "overlays": {"levels": chart_levels} if chart_levels else None,
+        "overlays": overlays or None,
         "resistance": r_text,
         "support": s_text,
+        "trendline": trendline,
     }
 
