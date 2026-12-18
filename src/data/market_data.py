@@ -156,14 +156,118 @@ def _fetch_yahoo_chart(
     raise ValueError(f"No OHLCV data returned from Yahoo Chart API for '{ticker}'.")
 
 
+_KNOWN_ETFS: frozenset[str] = frozenset(
+    {
+        "SPY", "QQQ", "DIA", "IWM", "TLT", "GLD", "SLV", "USO", "VOO", "VTI",
+        "XLK", "XLC", "XLY", "XLF", "XLI", "XLE", "XLB", "XLV", "XLP", "XLU", "XLRE",
+        "SMH", "IGV", "XBI", "KRE", "XRT", "XHB", "XME", "GDX", "ARKK", "CIBR", "ITA",
+        "URA", "KWEB", "SOXX", "IBIT", "BOTZ", "AIQ", "SOXL", "TQQQ", "SQQQ",
+    }
+)
+
+
+def _is_us_equity_or_etf(ticker: str) -> bool:
+    t = ticker.strip().upper()
+    if not t:
+        return False
+    if t.startswith("^") or "=" in t or t.endswith(".HK") or t.endswith("-USD") or ".NYB" in t:
+        return False
+    return True
+
+
+def _fetch_stockanalysis_daily(
+    ticker: str,
+    *,
+    period: str = "2y",
+    timeout: int = 10,
+) -> pd.DataFrame:
+    """
+    Keyless fallback daily OHLCV fetcher via StockAnalysis API for US stocks & ETFs.
+    Used automatically whenever Yahoo Chart API fails or rate-limits.
+    """
+    if not _is_us_equity_or_etf(ticker):
+        raise ValueError(f"StockAnalysis fallback does not support symbol '{ticker}'.")
+
+    sym_clean = ticker.strip().upper()
+    sa_sym = sym_clean.replace("-", ".").lower()
+    p = (period or "2y").strip().lower()
+    sa_range = "1Y" if p in {"5d", "1mo", "3mo", "6mo", "1y", "12mo"} else "5Y"
+    endpoints = ("e", "s") if sym_clean in _KNOWN_ETFS else ("s", "e")
+
+    last_err: Exception | None = None
+    for kind in endpoints:
+        url = f"https://api.stockanalysis.com/api/symbol/{kind}/{quote(sa_sym, safe='.')}/history"
+        try:
+            resp = _SESSION.get(
+                url,
+                params={"range": sa_range, "period": "Daily"},
+                timeout=timeout,
+            )
+            if resp.status_code == 404:
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            rows = payload.get("data") or []
+            if not rows:
+                continue
+
+            dates = pd.to_datetime([r["t"] for r in rows])
+            opens = np.array([float(r["o"]) for r in rows], dtype=float)
+            highs = np.array([float(r["h"]) for r in rows], dtype=float)
+            lows = np.array([float(r["l"]) for r in rows], dtype=float)
+            closes = np.array([float(r["c"]) for r in rows], dtype=float)
+            vols = np.array([float(r.get("v") or 0.0) for r in rows], dtype=float)
+            adj = np.array([float(r.get("a") or r["c"]) for r in rows], dtype=float)
+
+            valid = (closes > 0) & (adj > 0)
+            ratio = np.ones_like(closes)
+            ratio[valid] = adj[valid] / closes[valid]
+
+            df = pd.DataFrame(
+                {
+                    "Open": opens * ratio,
+                    "High": highs * ratio,
+                    "Low": lows * ratio,
+                    "Close": closes * ratio,
+                    "Volume": vols,
+                },
+                index=dates,
+            )
+            df = df.sort_index()
+            df = df[~df.index.duplicated(keep="last")]
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            if p in {"15mo", "18mo", "24mo", "2y"} and len(df) > 520:
+                df = df.iloc[-520:]
+            elif p == "1mo" and len(df) > 35:
+                df = df.iloc[-35:]
+            if not df.empty:
+                logger.info("StockAnalysis fallback succeeded for %s (%d bars).", ticker, len(df))
+                return df
+        except Exception as exc:
+            last_err = exc
+            logger.debug("StockAnalysis (%s) fetch failed for %s: %s", kind, ticker, exc)
+
+    raise ValueError(f"StockAnalysis fallback returned no OHLCV for '{ticker}': {last_err}")
+
+
 def fetch_single_history(
     ticker: str,
     *,
     period: str = "18mo",
     interval: str = "1d",
 ) -> pd.DataFrame:
-    """Fetch clean daily OHLCV history for a single symbol."""
-    return _fetch_yahoo_chart(ticker, period=period, interval=interval)
+    """Fetch clean daily OHLCV history for a single symbol (Yahoo primary, StockAnalysis fallback)."""
+    try:
+        return _fetch_yahoo_chart(ticker, period=period, interval=interval)
+    except Exception as yahoo_exc:
+        if interval == "1d" and _is_us_equity_or_etf(ticker):
+            logger.warning(
+                "Yahoo failed for %s (%s); switching to StockAnalysis fallback.",
+                ticker,
+                yahoo_exc,
+            )
+            return _fetch_stockanalysis_daily(ticker, period=period)
+        raise
 
 
 def fetch_batch_history(
@@ -174,7 +278,7 @@ def fetch_batch_history(
 ) -> dict[str, pd.DataFrame]:
     """
     Sequentially fetch daily OHLCV DataFrames using connection-pooled Yahoo Chart v8
-    with alternating query1/query2 hosts and polite pacing to avoid DNS/429 issues.
+    with alternating query1/query2 hosts and automatic StockAnalysis fallback on failure.
     """
     del chunk_size  # Kept for signature backwards compatibility
     clean_tickers = list(dict.fromkeys(t.strip().upper() for t in tickers if t.strip()))
@@ -186,6 +290,14 @@ def fetch_batch_history(
             if len(df_sym) >= 2:
                 results[sym] = df_sym
         except Exception as exc:
+            if _is_us_equity_or_etf(sym):
+                try:
+                    df_fb = _fetch_stockanalysis_daily(sym, period=period)
+                    if len(df_fb) >= 2:
+                        results[sym] = df_fb
+                        continue
+                except Exception as fb_exc:
+                    logger.debug("StockAnalysis fallback also failed for %s: %s", sym, fb_exc)
             logger.debug("Skipping %s in batch fetch: %s", sym, exc)
 
         if idx < len(clean_tickers) - 1:

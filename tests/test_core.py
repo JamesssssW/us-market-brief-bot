@@ -333,6 +333,36 @@ def test_fetch_fresh_reference_bar_retries_and_holiday_skip() -> None:
     assert holiday_sleeps == []
 
 
+def test_fallback_routing_and_jin10_calendar_embed() -> None:
+    from src.data.market_data import _is_us_equity_or_etf
+    from src.jobs.daily_brief import _format_cross_asset_and_sectors_embed
+
+    assert _is_us_equity_or_etf("SPY") is True
+    assert _is_us_equity_or_etf("BRK-B") is True
+    assert _is_us_equity_or_etf("^HSI") is False
+    assert _is_us_equity_or_etf("3033.HK") is False
+    assert _is_us_equity_or_etf("GC=F") is False
+    assert _is_us_equity_or_etf("BTC-USD") is False
+
+    embed = _format_cross_asset_and_sectors_embed(
+        {},
+        calendar_events=[
+            {
+                "pub_time": "2026-12-18 21:30",
+                "star": 4,
+                "title": "美国11月核心PCE物价指数年率",
+                "actual": "2.8%",
+                "consensus": "2.9%",
+                "previous": "2.8%",
+            }
+        ],
+    )
+    assert "近期重要經濟數據（金十日曆）" in embed["description"]
+    assert "核心PCE" in embed["description"]
+    assert "公佈 2.8%" in embed["description"]
+
+
+
 
 
 

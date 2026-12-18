@@ -11,6 +11,11 @@ from typing import Any
 from src.charts.fear_greed_chart import render_fear_greed_chart
 from src.config import Config
 from src.data.fear_greed import FearGreedData, fetch_fear_greed
+from src.data.jin10 import (
+    YAHOO_TO_JIN10_QUOTE,
+    fetch_jin10_brief_context,
+    fetch_jin10_macro_fallback,
+)
 from src.data.market_data import (
     GICS_SECTOR_TICKERS,
     MACRO_CROSS_ASSET_TICKERS,
@@ -156,6 +161,7 @@ def _build_llm_brief(
     news_items: list[NewsItem],
     weekday_label: str,
     trade_date: str,
+    jin10_context: dict[str, Any] | None = None,
 ) -> str | None:
     if not llm.is_available:
         return None
@@ -188,11 +194,21 @@ def _build_llm_brief(
         "3. 所有股價、點數、百分比必須 100% 來自提供嘅 MARKET_DATA JSON，絕對唔可以自行編造任何數字或未提供嘅新聞事件。\n"
         "4. 直接輸出 4 段正文（段與段之間空一行），唔好加標題、免責聲明或 Markdown 項目符號。"
     )
-    user_prompt = (
-        f"交易日期：{trade_date}（{weekday_label}）\n\n"
-        f"MARKET_DATA:\n{json.dumps(market_json, ensure_ascii=False)}\n\n"
-        f"MARKET_NEWS:\n{json.dumps(news_payload, ensure_ascii=False)}"
-    )
+    user_parts = [
+        f"交易日期：{trade_date}（{weekday_label}）",
+        f"MARKET_DATA:\n{json.dumps(market_json, ensure_ascii=False)}",
+        f"MARKET_NEWS:\n{json.dumps(news_payload, ensure_ascii=False)}",
+    ]
+    if jin10_context:
+        if jin10_context.get("calendar"):
+            user_parts.append(
+                f"JIN10_ECONOMIC_CALENDAR:\n{json.dumps(jin10_context['calendar'], ensure_ascii=False)}"
+            )
+        if jin10_context.get("flash"):
+            user_parts.append(
+                f"JIN10_FLASH_NEWS:\n{json.dumps(jin10_context['flash'], ensure_ascii=False)}"
+            )
+    user_prompt = "\n\n".join(user_parts)
     return llm.generate(system_prompt=system_prompt, user_prompt=user_prompt, temperature=0.25, max_tokens=1500)
 
 
@@ -209,8 +225,9 @@ def _chunk_items(items: list[str], per_line: int = 3) -> list[str]:
 
 def _format_cross_asset_and_sectors_embed(
     snapshots: dict[str, TickerSnapshot],
+    calendar_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build compact Embed summarizing TLT, Gold, Oil, BTC, DXY, and Major/Sub-Sector ETFs."""
+    """Build compact Embed summarizing TLT, Gold, Oil, BTC, DXY, Major/Sub-Sector ETFs, and optional Jin10 calendar."""
     lines: list[str] = ["**跨資產指標**"]
 
     # Row 1: Bonds & FX
@@ -281,6 +298,21 @@ def _format_cross_asset_and_sectors_embed(
         lines.extend(["", "**細分主題／大小盤 ETF（強→弱）**"])
         formatted = [f"{_dot(s.change_pct)} {label} {sym} {s.change_pct:+.2f}%" for sym, label, s in sub_rows]
         lines.extend(_chunk_items(formatted, per_line=3))
+
+    if calendar_events:
+        lines.extend(["", "**近期重要經濟數據（金十日曆）**"])
+        for ev in calendar_events[:5]:
+            tm = str(ev.get("pub_time") or "")[5:16]  # MM-DD HH:MM
+            title = str(ev.get("title") or "")
+            parts: list[str] = []
+            if ev.get("actual") not in (None, ""):
+                parts.append(f"公佈 {ev['actual']}")
+            if ev.get("consensus") not in (None, ""):
+                parts.append(f"預期 {ev['consensus']}")
+            if ev.get("previous") not in (None, ""):
+                parts.append(f"前值 {ev['previous']}")
+            meta = f"（{'｜'.join(parts)}）" if parts else ""
+            lines.append(f"・`{tm}` {title}{meta}")
 
     desc = "\n".join(lines)[:4000]
     return {
@@ -368,15 +400,27 @@ def run_daily_brief(
     weekday_label = WEEKDAY_ZH[datetime.strptime(trade_date, "%Y-%m-%d").weekday()]
 
     snapshots = fetch_daily_brief_snapshots()
+    missing_macro = [sym for sym in YAHOO_TO_JIN10_QUOTE if sym not in snapshots]
+    if missing_macro:
+        snapshots.update(fetch_jin10_macro_fallback(missing_macro))
+
     fg = fetch_fear_greed()
     news_items = fetch_market_news(max_items=22)
+    jin10_ctx = fetch_jin10_brief_context()
 
     job_out = Path(config.output_dir) / "daily_brief"
     job_out.mkdir(parents=True, exist_ok=True)
     fg_chart_path = render_fear_greed_chart(fg, out_path=job_out / "fear_greed.png")
 
     llm = LLMClient(config)
-    brief_text = _build_llm_brief(llm, snapshots, news_items, weekday_label, trade_date)
+    brief_text = _build_llm_brief(
+        llm,
+        snapshots,
+        news_items,
+        weekday_label,
+        trade_date,
+        jin10_context=jin10_ctx,
+    )
     if not brief_text:
         brief_text = _build_deterministic_brief(snapshots, news_items, weekday_label)
 
@@ -391,7 +435,10 @@ def run_daily_brief(
         "description": brief_text[:4000],
         "color": 0x22C55E,
     }
-    embed_cross_sectors = _format_cross_asset_and_sectors_embed(snapshots)
+    embed_cross_sectors = _format_cross_asset_and_sectors_embed(
+        snapshots,
+        calendar_events=jin10_ctx.get("calendar"),
+    )
     embed_fg = {
         "title": "Fear & Greed／VIX",
         "description": fg_vix_desc[:4000],
