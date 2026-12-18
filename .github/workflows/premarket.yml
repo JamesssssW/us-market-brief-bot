@@ -21,7 +21,7 @@ on:
       include_sources:
         description: "Include clickable news source links"
         type: boolean
-        default: false
+        default: true
 
 jobs:
   premarket:
@@ -57,6 +57,7 @@ jobs:
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openai/gpt-4o-mini' }}
           MIN_MARKET_CAP_USD: ${{ vars.MIN_MARKET_CAP_USD || '5000000000' }}
           MOVER_THRESHOLD_PCT: ${{ vars.MOVER_THRESHOLD_PCT || '5.0' }}
+          INCLUDE_SOURCE_LINKS: ${{ vars.INCLUDE_SOURCE_LINKS || 'true' }}
         run: |
           FLAGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then

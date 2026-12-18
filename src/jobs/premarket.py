@@ -49,10 +49,14 @@ FOCUS_SYSTEM_PROMPT = """你係一位資深香港美股交易員兼財經編輯�
 • [事件事實、關鍵數據與公司代號] | [對今晚大市、板塊或估值嘅實際交易影響]
 • ...（精選 5 至 8 條最具市場影響力嘅焦點：包括大型股財報/指引、央行決議/債息、加密/商品大波動、重大市場結構事件如三巫日、以及今晚即將公布嘅重要美國經濟數據與預期值。每條必須用「 | 」分隔「事實」同「市場影響」！）
 
-## 3. 絕對防幻覺規則
+## 3. 新聞來源超連結規則（必須遵守）
+- 「過去12小時」入面**每一條摘要結尾都必須加上可點擊嘅 Markdown 新聞來源超連結**，格式為 `（[來源名稱](完整URL)）`（例如 `（[CNBC](https://...)）`、`（[Yahoo Finance](https://...)）`、`（[金十快訊](https://...)）`）。
+- URL **必須 100% 原封不動取自輸入 JSON 嘅 `url` 欄位**，嚴禁自行捏造或修改網址；若該條資料確實無 `url` 欄位，請標註 `（來源：金十數據）`。
+
+## 4. 絕對防幻覺規則
 - 所有期指漲跌幅、債息、比特幣價格、財報數字與經濟數據預期值**必須嚴格來自輸入 JSON**，嚴禁自行編造！
 - 所有百分比統一顯示到小數點後 1 位（例如 +0.6%、-0.7%）。
-- 總字數控制在 900 中文字以內，確保單屏快讀。
+- 總字數控制在 1,100 中文字以內，確保單屏快讀。
 """
 
 
@@ -107,13 +111,18 @@ def _build_deterministic_focus(
         "**過去12小時**",
     ]
     for fl in (jin10_ctx.get("flash") or [])[:4]:
-        txt = str(fl.get("content") or "").strip()[:110]
+        txt = str(fl.get("content") or "").strip()[:100]
+        u = str(fl.get("url") or "").strip()
+        src = f"（[金十快訊]({u})）" if u else "（來源：金十數據）"
         if txt:
-            lines.append(f"• {txt}")
+            lines.append(f"• {txt}{src}")
     for item in news_items[:4]:
         title = getattr(item, "title", "") or ""
+        u = getattr(item, "url", "") or getattr(item, "link", "")
+        sname = getattr(item, "source", "") or "新聞"
+        src = f"（[{sname}]({u})）" if u else f"（來源：{sname}）"
         if title:
-            lines.append(f"• {title[:110]}")
+            lines.append(f"• {title[:100]}{src}")
     return "\n".join(lines)
 
 
@@ -122,7 +131,7 @@ def run_premarket(
     *,
     dry_run: bool = False,
     force: bool = False,
-    include_sources: bool = False,
+    include_sources: bool = True,
 ) -> dict[str, Any]:
     """Execute US Pre-Market briefing job and send 2 separate Embed cards to Discord."""
     ok, reason = should_run_premarket_now(force=force)
@@ -143,13 +152,7 @@ def run_premarket(
     jin10_ctx = fetch_jin10_brief_context()
 
     llm = LLMClient(config)
-    use_sources = include_sources or config.premarket_include_sources
-
     sys_prompt = FOCUS_SYSTEM_PROMPT
-    if use_sources:
-        sys_prompt += "\n- 喺「過去12小時」每條重點最後如有原文 URL，請簡短附上 `[來源](URL)`。"
-    else:
-        sys_prompt += "\n- 不需要附加 URL 連結，保持版面極致簡潔。"
 
     focus_context = {
         "timestamps": timestamps,

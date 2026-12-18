@@ -192,7 +192,15 @@ def _build_llm_brief(
         }
         for sym, s in snapshots.items()
     }
-    news_payload = [{"source": n.source, "title": n.title, "summary": n.summary} for n in news_items[:18]]
+    news_payload = [
+        {
+            "source": n.source,
+            "title": n.title,
+            "summary": n.summary,
+            "url": getattr(n, "url", "") or getattr(n, "link", ""),
+        }
+        for n in news_items[:18]
+    ]
 
     system_prompt = (
         "你係專業香港美股交易員，負責撰寫 Discord 每日收市短報。\n"
@@ -204,7 +212,8 @@ def _build_llm_brief(
         "   第 3 段：焦點領漲／異動板塊（如晶片／AI／能源）及個股表現與新聞催化。\n"
         "   第 4 段：回落或個別分化板塊（如軟件／大型科技／電動車）及焦點股表現與新聞催化。\n"
         "3. 所有股價、點數、百分比必須 100% 來自提供嘅 MARKET_DATA JSON，絕對唔可以自行編造任何數字或未提供嘅新聞事件。\n"
-        "4. 直接輸出 4 段正文（段與段之間空一行），唔好加標題、免責聲明或 Markdown 項目符號。"
+        "4. 凡引用 MARKET_NEWS 或 JIN10_FLASH_NEWS 嘅新聞焦點，必須喺該句或段尾加上可點擊嘅 Markdown 新聞來源超連結，格式為 `（[來源名稱](完整URL)）`（URL 必須原封不動取自 JSON 嘅 `url` 欄位，嚴禁捏造；若無 `url` 則寫 `（來源：金十數據）`）。\n"
+        "5. 直接輸出 4 段正文（段與段之間空一行），唔好加標題、免責聲明或 Markdown 項目符號。"
     )
     user_parts = [
         f"交易日期：{trade_date}（{weekday_label}）",

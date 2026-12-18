@@ -183,6 +183,6 @@ def load_config() -> Config:
         mover_min_volume=_env_int("MIN_EXTENDED_VOLUME", _env_int("MIN_PREMARKET_VOLUME", 50_000)),
         mover_threshold_pct=_env_float("MOVER_THRESHOLD_PCT", 5.0),
         mover_max_per_side=_env_int("MAX_MOVERS_PER_SIDE", 8),
-        premarket_include_sources=_env_bool("INCLUDE_SOURCE_LINKS", False),
+        premarket_include_sources=_env_bool("INCLUDE_SOURCE_LINKS", True),
         output_dir=Path(os.getenv("OUTPUT_DIR", "output")),
     )
