@@ -1,0 +1,79 @@
+name: "Pre-Market Briefing + Movers (#daily-brief)"
+
+on:
+  schedule:
+    # 09:00 ET (30 mins before US market open):
+    # - EDT (summer): 13:00 UTC (21:00 HKT)
+    # - EST (winter): 14:00 UTC (22:00 HKT)
+    # premarket_schedule.py automatically skips the off-season slot and NYSE holidays.
+    - cron: "0 13 * * 1-5"
+    - cron: "0 14 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (save output artifacts without sending to Discord)"
+        type: boolean
+        default: false
+      force:
+        description: "Force run even outside 08:40-09:29 ET window or on holidays"
+        type: boolean
+        default: true
+      include_sources:
+        description: "Include clickable news source links"
+        type: boolean
+        default: false
+
+jobs:
+  premarket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run US Pre-Market Briefing job
+        env:
+          DISCORD_WEBHOOK_DAILY_BRIEF: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF }}
+          DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
+          DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          JIN10_MCP_TOKEN: ${{ secrets.JIN10_MCP_TOKEN }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openai/gpt-4o-mini' }}
+          MIN_MARKET_CAP_USD: ${{ vars.MIN_MARKET_CAP_USD || '5000000000' }}
+          MOVER_THRESHOLD_PCT: ${{ vars.MOVER_THRESHOLD_PCT || '5.0' }}
+        run: |
+          FLAGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          if [ "${{ github.event.inputs.include_sources }}" = "true" ]; then
+            FLAGS="$FLAGS --include-sources"
+          fi
+          python main.py premarket $FLAGS
+
+      - name: Upload generated outputs (for dry-run / debugging)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: premarket-output
+          path: output/premarket/
+          if-no-files-found: ignore

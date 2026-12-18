@@ -1,0 +1,14 @@
+name = "us-premarket-brief-trigger"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[triggers]
+# Trigger at 13:00 UTC (21:00 HKT, EDT) and 14:00 UTC (22:00 HKT, EST) Mon-Fri
+# premarket_schedule.py automatically skips the off-season slot and NYSE holidays.
+crons = ["0 13,14 * * mon-fri"]
+
+[vars]
+GITHUB_OWNER = "JamesssssW"
+GITHUB_REPO = "us-stock-discord-bot"
+WORKFLOW_FILE = "premarket.yml"
+GITHUB_REF = "main"

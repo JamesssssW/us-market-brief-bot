@@ -1,4 +1,5 @@
-"""Unified CLI entrypoint for US Stock Discord Bot."""
+#!/usr/bin/env python3
+"""CLI entrypoint for US & HK Market Discord Alert Bot (premarket / aftermarket / watchlist / index)."""
 
 from __future__ import annotations
 
@@ -8,8 +9,9 @@ import logging
 import sys
 
 from src.config import load_config
-from src.jobs.daily_brief import run_daily_brief
+from src.jobs.aftermarket import run_aftermarket
 from src.jobs.index_analysis import run_index
+from src.jobs.premarket import run_premarket
 from src.jobs.watchlist_stock import run_watchlist
 
 
@@ -24,11 +26,11 @@ def _setup_logging(verbose: bool = False) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="US & HK Market Discord Alert Bot (daily-brief / watchlist / index)"
+        description="US & HK Market Discord Alert Bot (premarket / aftermarket / watchlist / index)"
     )
     parser.add_argument(
         "job",
-        choices=["daily-brief", "watchlist", "index", "usindex", "usspy", "all"],
+        choices=["premarket", "aftermarket", "daily-brief", "watchlist", "index", "usindex", "usspy", "all"],
         help="Which job to execute.",
     )
     parser.add_argument(
@@ -39,7 +41,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Bypass US market trading-day guard (useful on weekends, holidays, or testing).",
+        help="Bypass US market trading-day / time-window guard (useful on weekends, holidays, or testing).",
+    )
+    parser.add_argument(
+        "--include-sources",
+        action="store_true",
+        help="Include clickable news source links in premarket briefing.",
     )
     parser.add_argument(
         "--mode",
@@ -68,8 +75,16 @@ def main(argv: list[str] | None = None) -> int:
 
     results: dict[str, object] = {}
 
-    if args.job in ("daily-brief", "all"):
-        results["daily_brief"] = run_daily_brief(
+    if args.job in ("premarket", "all"):
+        results["premarket"] = run_premarket(
+            config,
+            dry_run=args.dry_run,
+            force=args.force,
+            include_sources=args.include_sources,
+        )
+
+    if args.job in ("aftermarket", "daily-brief", "all"):
+        results["aftermarket"] = run_aftermarket(
             config,
             dry_run=args.dry_run,
             force=args.force,

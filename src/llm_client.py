@@ -24,6 +24,8 @@ class LLMClient:
         explicit = self.config.llm_provider
         model_override = self.config.llm_model
 
+        if explicit == "openrouter" and self.config.openrouter_api_key:
+            return "openrouter", model_override or self.config.openrouter_model
         if explicit == "gemini" and self.config.gemini_api_key:
             return "gemini", model_override or "gemini-2.5-flash"
         if explicit == "openai" and self.config.openai_api_key:
@@ -35,6 +37,8 @@ class LLMClient:
             return "gemini", model_override or "gemini-2.5-flash"
         if self.config.openai_api_key:
             return "openai", model_override or "gpt-4o-mini"
+        if self.config.openrouter_api_key:
+            return "openrouter", model_override or self.config.openrouter_model
         if self.config.anthropic_api_key:
             return "anthropic", model_override or "claude-3-5-haiku-latest"
 
@@ -62,10 +66,60 @@ class LLMClient:
                 return self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
             if self.provider == "openai":
                 return self._call_openai(system_prompt, user_prompt, temperature, max_tokens)
+            if self.provider == "openrouter":
+                return self._call_openrouter(system_prompt, user_prompt, temperature, max_tokens)
             if self.provider == "anthropic":
                 return self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
         except Exception as exc:
             logger.warning("LLM request (%s/%s) failed, using fallback: %s", self.provider, self.model, exc)
+        return None
+
+    def _call_openrouter(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> Optional[str]:
+        """Call OpenRouter with automatic fallback to openrouter_fallback_model."""
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.config.openrouter_api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/JamesssssW/us-stock-discord-bot",
+            "X-Title": "US Stock Discord Bot",
+        }
+        models_to_try = [self.model or self.config.openrouter_model]
+        fb = self.config.openrouter_fallback_model
+        if fb and fb not in models_to_try:
+            models_to_try.append(fb)
+
+        last_err: Exception | None = None
+        for model_id in models_to_try:
+            try:
+                body = {
+                    "model": model_id,
+                    "temperature": temperature,
+                    "max_tokens": max(max_tokens, 2000),
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
+                resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
+                resp.raise_for_status()
+                data = resp.json()
+                choices = data.get("choices") or []
+                if choices:
+                    text = (choices[0].get("message", {}).get("content") or "").strip()
+                    if text:
+                        logger.info("Generated copy via OpenRouter (%s, %d chars).", model_id, len(text))
+                        return text
+            except Exception as exc:
+                logger.warning("OpenRouter model %s failed: %s", model_id, exc)
+                last_err = exc
+        if last_err:
+            raise last_err
         return None
 
     def _call_gemini(

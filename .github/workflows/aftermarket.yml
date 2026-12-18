@@ -1,4 +1,4 @@
-name: "Daily Brief + Index (#daily-brief)"
+name: "Aftermarket Report + Index (#daily-brief)"
 
 on:
   schedule:
@@ -23,7 +23,7 @@ on:
         default: daily
 
 jobs:
-  daily-brief-and-index:
+  aftermarket-and-index:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -44,12 +44,13 @@ jobs:
         id: install_deps
         run: pip install -r requirements.txt
 
-      - name: Run Daily Brief job
+      - name: Run Aftermarket Report job
         env:
           DISCORD_WEBHOOK_DAILY_BRIEF: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF }}
           DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
           DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -57,6 +58,9 @@ jobs:
           LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           JIN10_MCP_TOKEN: ${{ secrets.JIN10_MCP_TOKEN }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openai/gpt-4o-mini' }}
+          MIN_MARKET_CAP_USD: ${{ vars.MIN_MARKET_CAP_USD || '5000000000' }}
+          MOVER_THRESHOLD_PCT: ${{ vars.MOVER_THRESHOLD_PCT || '5.0' }}
         run: |
           FLAGS=""
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
@@ -65,7 +69,7 @@ jobs:
           if [ "${{ github.event.inputs.force }}" = "true" ]; then
             FLAGS="$FLAGS --force"
           fi
-          python main.py daily-brief $FLAGS
+          python main.py aftermarket $FLAGS
 
       - name: Run US & HK Index Technical Analysis job
         if: ${{ !cancelled() && steps.install_deps.outcome == 'success' }}
@@ -74,6 +78,7 @@ jobs:
           DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
           DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -94,8 +99,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: daily-brief-and-index-output
+          name: aftermarket-and-index-output
           path: |
-            output/daily_brief/
+            output/aftermarket/
             output/index/
           if-no-files-found: ignore

@@ -362,6 +362,62 @@ def test_fallback_routing_and_jin10_calendar_embed() -> None:
     assert "公佈 2.8%" in embed["description"]
 
 
+def test_extended_movers_embeds_and_premarket_schedule() -> None:
+    from datetime import datetime, timezone
+    from src.data.extended_movers import build_movers_embed
+    from src.utils.premarket_schedule import should_run_premarket_now
+
+    sample_movers = {
+        "session": "premarket",
+        "filters": {"min_market_cap_usd": 5_000_000_000.0, "threshold_pct": 5.0},
+        "gainers": [
+            {
+                "symbol": "DRI",
+                "name": "Darden Restaurants",
+                "change_pct": 6.0,
+                "sector_zh": "餐飲",
+                "news": [{"title": "Darden beats revenue estimates and raises full-year guidance"}],
+            }
+        ],
+        "losers": [
+            {
+                "symbol": "MU",
+                "name": "Micron Technology",
+                "change_pct": -6.6,
+                "sector_zh": "半導體",
+                "news": [{"title": "Micron guidance disappoints on China demand concerns"}],
+            }
+        ],
+    }
+
+    pre_embed = build_movers_embed(session="premarket", movers_data=sample_movers, llm=None)
+    assert "盤前異動股" in pre_embed["title"]
+    assert "【盤前急升】> +5%" in pre_embed["description"]
+    assert "DRI" in pre_embed["description"]
+    assert "pre-market +6.0%" in pre_embed["description"]
+    assert "【盤前急跌】< -5%" in pre_embed["description"]
+    assert "MU" in pre_embed["description"]
+
+    post_embed = build_movers_embed(session="postmarket", movers_data=sample_movers, llm=None)
+    assert "盤後異動股" in post_embed["title"]
+    assert "【盤後急升】> +5%" in post_embed["description"]
+    assert "after-hours +6.0%" in post_embed["description"]
+    assert "【盤後急跌】< -5%" in post_embed["description"]
+
+    # EST winter: 2026-12-18 14:00 UTC = 09:00 EST -> should run
+    ok_winter, _ = should_run_premarket_now(datetime(2026, 12, 18, 14, 0, tzinfo=timezone.utc))
+    assert ok_winter is True
+    # EST winter: 2026-12-18 13:00 UTC = 08:00 EST -> skip (off-season slot)
+    ok_off, _ = should_run_premarket_now(datetime(2026, 12, 18, 13, 0, tzinfo=timezone.utc))
+    assert ok_off is False
+    # EDT summer: 2026-07-15 13:00 UTC = 09:00 EDT -> should run
+    ok_summer, _ = should_run_premarket_now(datetime(2026, 7, 15, 13, 0, tzinfo=timezone.utc))
+    assert ok_summer is True
+    # NYSE Christmas holiday: 2026-12-25 14:00 UTC -> skip
+    ok_holiday, _ = should_run_premarket_now(datetime(2026, 12, 25, 14, 0, tzinfo=timezone.utc))
+    assert ok_holiday is False
+
+
 
 
 

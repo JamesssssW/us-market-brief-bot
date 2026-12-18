@@ -43,6 +43,16 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    val = os.getenv(name)
+    if val is None or val.strip() == "":
+        return default
+    try:
+        return float(val.strip())
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Config:
     webhook_daily_brief: str
@@ -57,6 +67,9 @@ class Config:
     openai_api_key: str
     openai_base_url: str
     anthropic_api_key: str
+    openrouter_api_key: str
+    openrouter_model: str
+    openrouter_fallback_model: str
     llm_provider: str
     llm_model: str
     index_tickers: tuple[str, ...]
@@ -64,6 +77,11 @@ class Config:
     watchlist_max_stocks: int
     watchlist_include_breakouts: bool
     watchlist_min_rs: int
+    mover_min_market_cap_usd: float
+    mover_min_volume: int
+    mover_threshold_pct: float
+    mover_max_per_side: int
+    premarket_include_sources: bool
     output_dir: Path
 
 
@@ -110,7 +128,7 @@ def load_config() -> Config:
     sync_jobs_raw = (
         os.getenv("DISCORD_SYNC_ALL_JOBS", "").strip()
         or os.getenv("DISCORD_EXTRA_JOBS", "").strip()
-        or "daily-brief,index,watchlist"
+        or "premarket,aftermarket,daily-brief,index,watchlist"
     ).lower()
     sync_jobs = {j.strip() for j in sync_jobs_raw.split(",") if j.strip()}
 
@@ -129,7 +147,9 @@ def load_config() -> Config:
         webhook_daily_brief_2=wh_daily_2,
         webhook_watchlist_2=wh_watch_2,
         webhooks_daily_brief=_merge_webhooks(
-            wh_daily, wh_daily_2, include_extra=("daily-brief" in sync_jobs or "all" in sync_jobs)
+            wh_daily,
+            wh_daily_2,
+            include_extra=bool(sync_jobs & {"premarket", "aftermarket", "daily-brief", "all"}),
         ),
         webhooks_watchlist=webhooks_watchlist,
         webhooks_index=_merge_webhooks(
@@ -141,6 +161,12 @@ def load_config() -> Config:
         openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
         openai_base_url=os.getenv("OPENAI_BASE_URL", "").strip(),
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
+        openrouter_model=os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini").strip() or "openai/gpt-4o-mini",
+        openrouter_fallback_model=(
+            os.getenv("OPENROUTER_FALLBACK_MODEL", "google/gemini-2.5-flash-lite").strip()
+            or "google/gemini-2.5-flash-lite"
+        ),
         llm_provider=os.getenv("LLM_PROVIDER", "").strip().lower(),
         llm_model=os.getenv("LLM_MODEL", "").strip(),
         index_tickers=index_tickers,
@@ -153,5 +179,10 @@ def load_config() -> Config:
         watchlist_max_stocks=_env_int("WATCHLIST_MAX_STOCKS", 12),
         watchlist_include_breakouts=_env_bool("WATCHLIST_INCLUDE_BREAKOUTS", True),
         watchlist_min_rs=_env_int("WATCHLIST_MIN_RS", 65),
+        mover_min_market_cap_usd=_env_float("MIN_MARKET_CAP_USD", 5_000_000_000.0),
+        mover_min_volume=_env_int("MIN_EXTENDED_VOLUME", _env_int("MIN_PREMARKET_VOLUME", 50_000)),
+        mover_threshold_pct=_env_float("MOVER_THRESHOLD_PCT", 5.0),
+        mover_max_per_side=_env_int("MAX_MOVERS_PER_SIDE", 8),
+        premarket_include_sources=_env_bool("INCLUDE_SOURCE_LINKS", False),
         output_dir=Path(os.getenv("OUTPUT_DIR", "output")),
     )
