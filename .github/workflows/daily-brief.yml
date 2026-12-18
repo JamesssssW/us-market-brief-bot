@@ -1,4 +1,4 @@
-name: "Daily Brief (#daily-brief)"
+name: "Daily Brief + Index (#daily-brief)"
 
 on:
   schedule:
@@ -14,9 +14,16 @@ on:
         description: "Force run even on US holidays or weekends"
         type: boolean
         default: true
+      index_mode:
+        description: "Index report title mode"
+        type: choice
+        options:
+          - daily
+          - weekly
+        default: daily
 
 jobs:
-  daily-brief:
+  daily-brief-and-index:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -34,6 +41,7 @@ jobs:
           cache: "pip"
 
       - name: Install Python dependencies
+        id: install_deps
         run: pip install -r requirements.txt
 
       - name: Run Daily Brief job
@@ -58,10 +66,35 @@ jobs:
           fi
           python main.py daily-brief $FLAGS
 
+      - name: Run US & HK Index Technical Analysis job
+        if: ${{ !cancelled() && steps.install_deps.outcome == 'success' }}
+        env:
+          DISCORD_WEBHOOK_INDEX: ${{ secrets.DISCORD_WEBHOOK_INDEX }}
+          DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
+          DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          FLAGS="--mode ${{ github.event.inputs.index_mode || 'daily' }}"
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          python main.py index $FLAGS
+
       - name: Upload generated outputs (for dry-run / debugging)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: daily-brief-output
-          path: output/daily_brief/
+          name: daily-brief-and-index-output
+          path: |
+            output/daily_brief/
+            output/index/
           if-no-files-found: ignore

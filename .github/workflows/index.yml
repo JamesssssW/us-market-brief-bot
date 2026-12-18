@@ -1,9 +1,8 @@
-name: "Index Daily Analysis (#index)"
+name: "Index Analysis Only (Manual)"
 
 on:
-  schedule:
-    # Daily after US market close (22:19 UTC Mon-Fri = Tue-Sat 06:19 HKT/MOT, off-peak minute)
-    - cron: "19 22 * * 1-5"
+  # Scheduled daily run is now merged into daily-brief.yml (06:07 HKT/MOT) for seamless delivery.
+  # Keep workflow_dispatch here for manual index-only runs.
   workflow_dispatch:
     inputs:
       mode:
