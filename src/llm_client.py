@@ -63,15 +63,33 @@ class LLMClient:
 
         try:
             if self.provider == "gemini":
-                return self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
-            if self.provider == "openai":
-                return self._call_openai(system_prompt, user_prompt, temperature, max_tokens)
-            if self.provider == "openrouter":
-                return self._call_openrouter(system_prompt, user_prompt, temperature, max_tokens)
-            if self.provider == "anthropic":
-                return self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
+                res = self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
+            elif self.provider == "openai":
+                res = self._call_openai(system_prompt, user_prompt, temperature, max_tokens)
+            elif self.provider == "openrouter":
+                res = self._call_openrouter(system_prompt, user_prompt, temperature, max_tokens)
+            elif self.provider == "anthropic":
+                res = self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
+            else:
+                res = None
+            if res:
+                return res
         except Exception as exc:
-            logger.warning("LLM request (%s/%s) failed, using fallback: %s", self.provider, self.model, exc)
+            logger.warning("LLM request (%s/%s) failed: %s", self.provider, self.model, exc)
+
+        # Automatic fallback to OpenRouter (e.g. openai/gpt-4o-mini) if primary provider failed/rate-limited
+        if self.provider != "openrouter" and self.config.openrouter_api_key:
+            try:
+                logger.info("Falling back to OpenRouter (%s)...", self.config.openrouter_model)
+                return self._call_openrouter(
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    max_tokens,
+                    override_model=self.config.openrouter_model,
+                )
+            except Exception as exc:
+                logger.warning("OpenRouter fallback also failed: %s", exc)
         return None
 
     def _call_openrouter(
@@ -80,6 +98,8 @@ class LLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        *,
+        override_model: str | None = None,
     ) -> Optional[str]:
         """Call OpenRouter with automatic fallback to openrouter_fallback_model."""
         url = "https://openrouter.ai/api/v1/chat/completions"
@@ -89,7 +109,8 @@ class LLMClient:
             "HTTP-Referer": "https://github.com/JamesssssW/us-stock-discord-bot",
             "X-Title": "US Stock Discord Bot",
         }
-        models_to_try = [self.model or self.config.openrouter_model]
+        primary = override_model or self.model or self.config.openrouter_model
+        models_to_try = [primary]
         fb = self.config.openrouter_fallback_model
         if fb and fb not in models_to_try:
             models_to_try.append(fb)

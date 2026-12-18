@@ -333,12 +333,14 @@ def build_movers_embed(
 
     def _render_row(m: dict[str, Any], default_reason: str) -> str:
         sym = str(m["symbol"]).upper()
+        futu_sym = sym.replace("-", ".")
+        futu_link = f"[**{sym}**](https://www.futunn.com/hk/stock/{futu_sym}-US)"
         ai_info = ai_map.get(sym) or {}
         sector = str(ai_info.get("sector") or m.get("sector_zh") or "美股").strip()
         news = m.get("news") or []
         fallback_reason = news[0]["title"][:95] if news else default_reason
         reason = str(ai_info.get("reason") or fallback_reason).strip()
-        return f"• **{sym}**（{sector}）{tag_en} {float(m['change_pct']):+.1f}% | {reason}"
+        return f"• {futu_link}（{sector}）{tag_en} {float(m['change_pct']):+.1f}% | {reason}"
 
     lines: list[str] = [f"**【{label_zh}急升】> +{t_str}%**"]
     if gainers:

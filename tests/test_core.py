@@ -393,10 +393,10 @@ def test_extended_movers_embeds_and_premarket_schedule() -> None:
     pre_embed = build_movers_embed(session="premarket", movers_data=sample_movers, llm=None)
     assert "盤前異動股" in pre_embed["title"]
     assert "【盤前急升】> +5%" in pre_embed["description"]
-    assert "DRI" in pre_embed["description"]
+    assert "[**DRI**](https://www.futunn.com/hk/stock/DRI-US)" in pre_embed["description"]
     assert "pre-market +6.0%" in pre_embed["description"]
     assert "【盤前急跌】< -5%" in pre_embed["description"]
-    assert "MU" in pre_embed["description"]
+    assert "[**MU**](https://www.futunn.com/hk/stock/MU-US)" in pre_embed["description"]
 
     post_embed = build_movers_embed(session="postmarket", movers_data=sample_movers, llm=None)
     assert "盤後異動股" in post_embed["title"]
