@@ -19,7 +19,13 @@ logger = logging.getLogger(__name__)
 OHLCV_COLS = ["Open", "High", "Low", "Close", "Volume"]
 
 _SESSION = requests.Session()
-_SESSION.headers.update({"User-Agent": "Mozilla/5.0"})
+_SESSION.headers.update(
+    {
+        "User-Agent": "Mozilla/5.0",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+)
 
 
 def _map_period_to_range(period: str) -> str:

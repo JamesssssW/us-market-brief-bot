@@ -281,5 +281,16 @@ def test_anti_chasing_filter_rejects_parabolic_stock() -> None:
     assert "ROCKET" not in tickers
 
 
+def test_nyse_holiday_calendar() -> None:
+    from datetime import date
+    from src.utils.market_calendar import is_nyse_holiday
+
+    assert is_nyse_holiday(date(2026, 12, 25)) is True   # Christmas
+    assert is_nyse_holiday(date(2026, 11, 26)) is True   # Thanksgiving
+    assert is_nyse_holiday(date(2026, 4, 3)) is True     # Good Friday 2026
+    assert is_nyse_holiday(date(2026, 12, 17)) is False  # Regular Thursday
+
+
+
 
 
