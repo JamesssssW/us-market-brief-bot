@@ -9,7 +9,7 @@
 | `premarket.yml` | **21:00**（美東夏令）／**22:00**（美東冬令）<br>星期一至五，自動跳過 NYSE 休市 | `python main.py premarket` | **2 張獨立卡片**：<br>① 美股盤前速報（ES/NQ 期指＋過去 12 小時焦點）<br>② **盤前異動股**（市值 ≥ \$50億，±5% 急升／急跌＋原因） |
 | `aftermarket.yml` | **06:07**（星期二至六） | `python main.py aftermarket`<br>`python main.py index` | **4 張盤後卡片**＋美港指數技術分析：<br>① 盤後短報 ② 跨資產與板塊 ETF＋金十日曆<br>③ **盤後異動股**（市值 ≥ \$50億，±5% 急升／急跌＋原因）<br>④ Fear & Greed／VIX 情緒指標圖 |
 | `watchlist-stock.yml` | **06:37**（星期二至六） | `python main.py watchlist` | 觀察名單強勢股形態與技術指標掃描 |
-| `index.yml` | 手動觸發 | `python main.py index` | 美股（SPY/QQQ/DIA）與港股（^HSI/3033.HK）技術分析 |
+| `index.yml` | 手動觸發 | `python main.py index` | 美股指數（SPY/QQQ/DIA）技術分析（`^HSI` 與 `3033.HK` 已移至 `hk-market-brief-bot`） |
 
 ## 本地安裝與測試
 

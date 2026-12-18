@@ -163,8 +163,8 @@ def run_index(
     force: bool = False,
     mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run technical analysis on US & HK indices (SPY, QQQ, DIA, ^HSI, 3033.HK) and post to #index."""
-    tickers = config.index_tickers or ("SPY", "QQQ", "DIA", "^HSI", "3033.HK")
+    """Run technical analysis on US indices (SPY, QQQ, DIA) and post to #index (^HSI & 3033.HK moved to hk-market-brief-bot)."""
+    tickers = config.index_tickers or ("SPY", "QQQ", "DIA")
     report_mode = (mode or config.index_mode).lower()
     mode_label = "每週交易觀察" if report_mode == "weekly" else "每日交易觀察"
 

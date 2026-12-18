@@ -109,7 +109,7 @@ def load_config() -> Config:
     if tickers_raw:
         index_tickers = tuple(t.strip().upper() for t in tickers_raw.split(",") if t.strip())
     else:
-        index_tickers = ("SPY", "QQQ", "DIA", "^HSI", "3033.HK")
+        index_tickers = ("SPY", "QQQ", "DIA")
 
     wh_daily = os.getenv("DISCORD_WEBHOOK_DAILY_BRIEF", "").strip() or fallback_webhook
     wh_watch = os.getenv("DISCORD_WEBHOOK_WATCHLIST", "").strip() or fallback_webhook
