@@ -129,6 +129,9 @@ class LLMClient:
         last_err: Exception | None = None
         for attempt in range(1, 4):
             resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
+            if resp.status_code == 429 and "free-models-per-day" in resp.text:
+                last_err = RuntimeError(f"HTTP 429: {resp.text[:300]}")
+                break
             if resp.status_code in (429, 502, 503, 504) and attempt < 3:
                 logger.warning(
                     "OpenAI-compatible endpoint returned HTTP %d (attempt %d/3), retrying...",

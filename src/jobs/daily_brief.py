@@ -58,6 +58,7 @@ def _build_deterministic_brief(
     snapshots: dict[str, TickerSnapshot],
     news_items: list[NewsItem],
     weekday_label: str,
+    jin10_context: dict[str, Any] | None = None,
 ) -> str:
     """High-accuracy Hong Kong Cantonese 4-paragraph summary when no LLM key is set."""
     dji = snapshots.get("^DJI")
@@ -117,7 +118,17 @@ def _build_deterministic_brief(
         cross_notes.append(f"比特幣{'升' if btc.change_pct >= 0 else '跌'} {abs(btc.change_pct):.2f}% 報 {btc.close:,.0f}")
     if cross_notes:
         p2_parts.append("跨資產方面，" + "，".join(cross_notes) + "。")
-    if news_items:
+
+    jin10_flash = (jin10_context or {}).get("flash") or []
+    if jin10_flash:
+        snippets = [
+            str(item.get("content") or "").strip()[:90].rstrip("。；，")
+            for item in jin10_flash[:2]
+            if str(item.get("content") or "").strip()
+        ]
+        if snippets:
+            p2_parts.append(f"市場焦點消息包括：{'；'.join(snippets)}。")
+    elif news_items:
         top_titles = "；".join(item.title for item in news_items[:3])
         p2_parts.append(f"市場焦點消息包括：{top_titles}。")
 
@@ -422,7 +433,12 @@ def run_daily_brief(
         jin10_context=jin10_ctx,
     )
     if not brief_text:
-        brief_text = _build_deterministic_brief(snapshots, news_items, weekday_label)
+        brief_text = _build_deterministic_brief(
+            snapshots,
+            news_items,
+            weekday_label,
+            jin10_context=jin10_ctx,
+        )
 
     fg_vix_desc = _format_fg_vix_description(
         fg,
