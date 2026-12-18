@@ -16,7 +16,7 @@ from src.config import Config
 from src.data.market_data import fetch_single_history
 from src.discord_client import DiscordClient
 from src.llm_client import LLMClient
-from src.utils.market_calendar import should_run_for_latest_bar
+from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
 
@@ -182,13 +182,16 @@ def run_index(
     # Step 1: Fetch OHLCV & render charts sequentially (matplotlib is not thread-safe)
     analyzed: list[tuple[str, dict[str, Any], Path, str]] = []
     for idx, ticker in enumerate(tickers):
-        df = fetch_single_history(ticker, period="24mo")
-        latest_bar = df.index[-1]
         if idx == 0:
-            should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+            df, should_run, reason = fetch_fresh_reference_bar(
+                lambda t=ticker: fetch_single_history(t, period="24mo"),
+                force=force,
+            )
             if not should_run:
                 logger.info("Skipping index: %s", reason)
                 return {"skipped": True, "reason": reason}
+        else:
+            df = fetch_single_history(ticker, period="24mo")
 
         analysis = build_usindex_analysis(df, ticker=ticker, display_bars=125)
         chart_name = _safe_chart_name(ticker)

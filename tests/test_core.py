@@ -291,6 +291,49 @@ def test_nyse_holiday_calendar() -> None:
     assert is_nyse_holiday(date(2026, 12, 17)) is False  # Regular Thursday
 
 
+def test_fetch_fresh_reference_bar_retries_and_holiday_skip() -> None:
+    from datetime import datetime
+    from src.utils.market_calendar import US_EASTERN, fetch_fresh_reference_bar
+
+    stale_df = _make_synthetic_ohlcv(np.linspace(100, 110, 5), start="2026-12-10")  # ends 2026-12-16
+    fresh_df = _make_synthetic_ohlcv(np.linspace(100, 111, 6), start="2026-12-10")  # ends 2026-12-17
+
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def fetcher() -> pd.DataFrame:
+        calls["n"] += 1
+        return stale_df if calls["n"] < 3 else fresh_df
+
+    now_after_close = datetime(2026, 12, 17, 17, 10, tzinfo=US_EASTERN)
+    df, should_run, reason = fetch_fresh_reference_bar(
+        fetcher,
+        force=False,
+        max_retries=3,
+        wait_seconds=120.0,
+        now_et=now_after_close,
+        sleep_fn=sleeps.append,
+    )
+    assert should_run is True
+    assert "2026-12-17" in reason
+    assert calls["n"] == 3
+    assert sleeps == [120.0, 120.0]
+    assert df.index[-1].strftime("%Y-%m-%d") == "2026-12-17"
+
+    # On NYSE holiday, skip immediately without sleeping
+    holiday_sleeps: list[float] = []
+    holiday_now = datetime(2026, 12, 25, 17, 10, tzinfo=US_EASTERN)
+    _, holiday_run, _ = fetch_fresh_reference_bar(
+        lambda: stale_df,
+        force=False,
+        now_et=holiday_now,
+        sleep_fn=holiday_sleeps.append,
+    )
+    assert holiday_run is False
+    assert holiday_sleeps == []
+
+
+
 
 
 

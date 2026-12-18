@@ -22,7 +22,7 @@ from src.data.market_data import (
 from src.data.news import NewsItem, fetch_market_news
 from src.discord_client import DiscordClient
 from src.llm_client import LLMClient
-from src.utils.market_calendar import should_run_for_latest_bar
+from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
 
@@ -355,12 +355,14 @@ def run_daily_brief(
     force: bool = False,
 ) -> dict[str, Any]:
     """Execute #daily-brief job and send to Discord Webhook."""
-    spy_df = fetch_single_history("SPY", period="1mo")
-    latest_bar = spy_df.index[-1]
-    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+    spy_df, should_run, reason = fetch_fresh_reference_bar(
+        lambda: fetch_single_history("SPY", period="1mo"),
+        force=force,
+    )
     if not should_run:
         logger.info("Skipping daily-brief: %s", reason)
         return {"skipped": True, "reason": reason}
+    latest_bar = spy_df.index[-1]
 
     trade_date = latest_bar.strftime("%Y-%m-%d")
     weekday_label = WEEKDAY_ZH[datetime.strptime(trade_date, "%Y-%m-%d").weekday()]

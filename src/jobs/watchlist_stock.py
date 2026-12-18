@@ -17,7 +17,7 @@ from src.data.tv_scanner import prefilter_universe_via_tv
 from src.data.universe import build_universe
 from src.discord_client import DiscordClient
 from src.llm_client import LLMClient
-from src.utils.market_calendar import should_run_for_latest_bar
+from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
 
@@ -126,12 +126,14 @@ def run_watchlist(
     max_stocks: int | None = None,
 ) -> dict[str, Any]:
     """Scan S&P 500 + Nasdaq-100 + Hot AI + Russell 2000 + ETFs and post charts alphabetically."""
-    spy_df = fetch_single_history("SPY", period="1mo")
-    latest_bar = spy_df.index[-1]
-    should_run, reason = should_run_for_latest_bar(latest_bar, force=force)
+    spy_df, should_run, reason = fetch_fresh_reference_bar(
+        lambda: fetch_single_history("SPY", period="1mo"),
+        force=force,
+    )
     if not should_run:
         logger.info("Skipping watchlist: %s", reason)
         return {"skipped": True, "reason": reason}
+    latest_bar = spy_df.index[-1]
 
     trade_date = latest_bar.strftime("%Y-%m-%d")
     universe = build_universe()

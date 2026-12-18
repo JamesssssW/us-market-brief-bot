@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 US_EASTERN = ZoneInfo("America/New_York")
 
@@ -87,6 +92,7 @@ def should_run_for_latest_bar(
     latest_bar_date: str | pd.Timestamp,
     *,
     force: bool = False,
+    now_et: datetime | None = None,
 ) -> tuple[bool, str]:
     """
     Decide whether a scheduled post-close run should execute.
@@ -97,7 +103,7 @@ def should_run_for_latest_bar(
         if isinstance(latest_bar_date, pd.Timestamp)
         else str(latest_bar_date)[:10]
     )
-    et_now = datetime.now(US_EASTERN)
+    et_now = now_et or datetime.now(US_EASTERN)
     et_today = et_now.date()
     et_today_str = et_today.strftime("%Y-%m-%d")
 
@@ -116,3 +122,67 @@ def should_run_for_latest_bar(
     return True, (
         f"normal NYSE trading day {et_today_str}; proceeding with latest available bar {bar_str}"
     )
+
+
+def fetch_fresh_reference_bar(
+    fetcher: Callable[[], pd.DataFrame],
+    *,
+    force: bool = False,
+    max_retries: int = 3,
+    wait_seconds: float = 120.0,
+    now_et: datetime | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> tuple[pd.DataFrame, bool, str]:
+    """
+    Fetch reference OHLCV (usually SPY) and evaluate trading-day status.
+    If today is an active NYSE trading day and US ET is past 16:00 close, yet Yahoo
+    returns an older bar (CDN lag), wait `wait_seconds` and retry up to `max_retries`
+    times so reports use today's actual close whenever available.
+    """
+    df = fetcher()
+    latest_bar = df.index[-1]
+    should_run, reason = should_run_for_latest_bar(latest_bar, force=force, now_et=now_et)
+    if not should_run or force:
+        return df, should_run, reason
+
+    et_now = now_et or datetime.now(US_EASTERN)
+    et_today_str = et_now.strftime("%Y-%m-%d")
+    bar_str = (
+        latest_bar.strftime("%Y-%m-%d")
+        if isinstance(latest_bar, pd.Timestamp)
+        else str(latest_bar)[:10]
+    )
+
+    if et_now.hour >= 16 and bar_str < et_today_str:
+        for attempt in range(1, max_retries + 1):
+            logger.warning(
+                "Yahoo returned stale bar %s (expected %s after ET close). "
+                "Waiting %.0fs before retry %d/%d...",
+                bar_str,
+                et_today_str,
+                wait_seconds,
+                attempt,
+                max_retries,
+            )
+            sleep_fn(wait_seconds)
+            df = fetcher()
+            latest_bar = df.index[-1]
+            bar_str = (
+                latest_bar.strftime("%Y-%m-%d")
+                if isinstance(latest_bar, pd.Timestamp)
+                else str(latest_bar)[:10]
+            )
+            if bar_str >= et_today_str:
+                logger.info("Fresh bar %s received on retry %d/%d.", bar_str, attempt, max_retries)
+                should_run, reason = should_run_for_latest_bar(
+                    latest_bar, force=force, now_et=now_et
+                )
+                return df, should_run, reason
+
+        logger.warning(
+            "Still receiving bar %s after %d retries; proceeding anyway so report is not dropped.",
+            bar_str,
+            max_retries,
+        )
+
+    return df, should_run, reason
