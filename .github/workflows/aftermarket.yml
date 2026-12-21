@@ -1,9 +1,7 @@
 name: "Aftermarket Report + Index (#daily-brief)"
 
 on:
-  schedule:
-    # 22:07 UTC Mon-Fri = 06:07 HKT/MOT Tue-Sat (off-peak minute to avoid GitHub Actions :00 drops)
-    - cron: "7 22 * * 1-5"
+  # 定時排程改由 Cloudflare Worker (us-market-scheduler，位於 US-Stock-RS-Bot) 於週一至五 22:07 UTC (HKT 次日 06:07) 透過 workflow_dispatch 觸發
   workflow_dispatch:
     inputs:
       dry_run:
