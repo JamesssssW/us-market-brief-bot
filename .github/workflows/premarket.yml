@@ -1,13 +1,7 @@
 name: "Pre-Market Briefing + Movers (#daily-brief)"
 
 on:
-  schedule:
-    # 09:00 ET (30 mins before US market open):
-    # - EDT (summer): 13:00 UTC (21:00 HKT)
-    # - EST (winter): 14:00 UTC (22:00 HKT)
-    # premarket_schedule.py automatically skips the off-season slot and NYSE holidays.
-    - cron: "0 13 * * 1-5"
-    - cron: "0 14 * * 1-5"
+  # 定時排程改由 Cloudflare Worker (us-market-scheduler，位於 US-Stock-RS-Bot) 於美東週一至五 09:00 (自動冬／夏令) 透過 workflow_dispatch 觸發
   workflow_dispatch:
     inputs:
       dry_run:
