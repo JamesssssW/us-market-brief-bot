@@ -89,31 +89,126 @@ def test_usindex_analysis_trendline_and_chart(tmp_path: Path) -> None:
     assert chart_path.stat().st_size > 10_000
 
 
-def test_screener_pullback_and_alphabetical_order() -> None:
-    # Strong steady uptrend followed by a mild 1-day pullback touching EMA10 on lighter volume
-    n = 260
-    up = np.linspace(100.0, 180.0, n)
-    up[-1] = up[-2] * 0.992  # gentle pullback into EMA10
-    vols = np.full(n, 2_500_000.0)
-    vols[-1] = 1_200_000.0  # lighter volume
+def _make_ma_convergence_df(n: int = 260) -> pd.DataFrame:
+    """Flat-to-tight base where EMA10/20/50 converge <= 3.8%, then enter full stack ~4 bars ago."""
+    closes = np.full(n, 100.0)
+    # Slight prior base drift so EMA200 sits gently below EMA50 without over-extending
+    closes[:200] = np.linspace(92.0, 100.0, 200)
+    # Tight 45-bar coil causing EMA10/20/50 convergence < 1.5%
+    closes[200:248] = 100.0 + np.sin(np.linspace(0, 6 * np.pi, 48)) * 0.6
+    # Gentle lift into fresh full bullish stack (EMA10 > EMA20 > EMA50 > EMA200) over last 12 bars
+    closes[248:] = np.linspace(100.3, 104.8, n - 248)
+    vols = np.full(n, 2_000_000.0)
+    vols[-1] = 1_500_000.0
+    return _make_synthetic_ohlcv(closes, volumes=vols)
 
-    df_strong = _make_synthetic_ohlcv(up, volumes=vols)
+
+def _make_first_pullback_df(n: int = 260) -> pd.DataFrame:
+    """Early bullish stack (10–25 bars) rising cleanly, then pulling back to 10EMA on lighter volume."""
+    closes = np.full(n, 100.0)
+    closes[:215] = np.linspace(90.0, 100.0, 215)
+    # Gentle coil so stack resets before breakout
+    closes[215:238] = 99.6 + np.sin(np.linspace(0, 3 * np.pi, 23)) * 0.4
+    # Smooth first leg up (no completed prior pullback-bounce cycle)
+    closes[238:259] = np.linspace(100.5, 111.0, 21)
+    # Today: gentle lighter-volume pullback touching 10EMA
+    closes[259] = 108.4
+    vols = np.full(n, 2_500_000.0)
+    vols[-1] = 1_200_000.0
+    return _make_synthetic_ohlcv(closes, volumes=vols)
+
+
+def test_screener_convergence_and_alphabetical_order() -> None:
+    df_conv = _make_ma_convergence_df()
+    df_pb = _make_first_pullback_df()
+    # Late-stage 260-day linear uptrend (stack age >> 40) must be rejected
+    vols = np.full(260, 2_500_000.0)
+    vols[-1] = 1_200_000.0
+    df_late = _make_synthetic_ohlcv(np.linspace(100.0, 180.0, 260), volumes=vols)
     # Weak downtrend stock that should be filtered out
-    df_weak = _make_synthetic_ohlcv(np.linspace(180.0, 95.0, n), volumes=vols)
+    df_weak = _make_synthetic_ohlcv(np.linspace(180.0, 95.0, 260), volumes=vols)
 
     universe_dfs = {
-        "ZZZ": df_strong.copy(),
-        "AAA": df_strong.copy(),
+        "ZZZ": df_conv.copy(),
+        "AAA": df_pb.copy(),
+        "LATE": df_late,
         "WEAK": df_weak,
-        "MMM": df_strong.copy(),
+        "MMM": df_conv.copy(),
     }
     names = {k: f"{k} Corp." for k in universe_dfs}
+    sectors = {
+        "ZZZ": "科技軟件",
+        "AAA": "電子／半導體",
+        "MMM": "金融",
+    }
 
-    picks = screen_watchlist(universe_dfs, names, min_rs=1, max_stocks=10)
+    picks = screen_watchlist(
+        universe_dfs,
+        names,
+        min_rs=60,
+        max_stocks=10,
+        precomputed_rs_ranks={"ZZZ": 70, "AAA": 75, "LATE": 95, "WEAK": 10, "MMM": 68},
+        sector_map=sectors,
+    )
     tickers = [p.ticker for p in picks]
     assert "WEAK" not in tickers
+    assert "LATE" not in tickers
     assert tickers == sorted(tickers)
-    assert len(tickers) >= 1
+    assert set(tickers) == {"AAA", "MMM", "ZZZ"}
+
+    by_ticker = {p.ticker: p for p in picks}
+    assert by_ticker["MMM"].setup_type == "ma_convergence"
+    assert 1 <= by_ticker["MMM"].alignment_age <= 12
+    assert by_ticker["MMM"].sector == "金融"
+    assert by_ticker["AAA"].setup_type == "first_pullback"
+    assert by_ticker["AAA"].sector == "電子／半導體"
+
+
+def test_screener_first_pullback_rejects_prior_cycle() -> None:
+    from src.analysis.screener import _compute_alignment_ages, _count_prior_pullbacks
+
+    n = 260
+    closes = np.full(n, 100.0)
+    closes[:200] = np.linspace(90.0, 100.0, 200)
+    # Brief dip below EMA50 to reset alignment age before the 38-bar rally
+    closes[200:224] = np.linspace(99.0, 96.5, 24)
+    # First leg up
+    closes[224:235] = np.linspace(100.0, 107.0, 11)
+    # Completed prior pullback -> bounce cycle
+    closes[235:239] = np.linspace(106.0, 102.5, 4)
+    closes[239:251] = np.linspace(104.0, 111.0, 12)
+    # Second pullback today
+    closes[251:259] = np.linspace(111.0, 112.5, 8)
+    closes[259] = 109.5
+    vols = np.full(n, 2_500_000.0)
+    vols[-1] = 1_200_000.0
+    df_repeat = _make_synthetic_ohlcv(closes, volumes=vols)
+    ind = add_indicators(df_repeat)
+    _sa, soft_age = _compute_alignment_ages(
+        ind["EMA10"].to_numpy(float),
+        ind["EMA20"].to_numpy(float),
+        ind["EMA50"].to_numpy(float),
+        ind["EMA200"].to_numpy(float),
+    )
+    assert 4 <= soft_age <= 40
+    assert (
+        _count_prior_pullbacks(
+            ind["Close"].to_numpy(float),
+            ind["High"].to_numpy(float),
+            ind["Low"].to_numpy(float),
+            ind["EMA10"].to_numpy(float),
+            soft_age,
+        )
+        >= 1
+    )
+
+    picks = screen_watchlist(
+        {"REPEAT": df_repeat},
+        {"REPEAT": "Repeat Corp."},
+        min_rs=60,
+        precomputed_rs_ranks={"REPEAT": 72},
+    )
+    assert picks == []
 
 
 def test_fear_greed_chart_and_discord_dry_run(tmp_path: Path) -> None:
@@ -181,21 +276,17 @@ def test_parse_yahoo_chart_json_split_adj_and_precomputed_rs() -> None:
     assert abs(df.iloc[0]["Close"] - 101.0) < 1e-6
     assert abs(df.iloc[0]["Open"] - 100.0) < 1e-6
 
-    n = 260
-    up = np.linspace(100.0, 180.0, n)
-    up[-1] = up[-2] * 0.992
-    vols = np.full(n, 2_500_000.0)
-    vols[-1] = 1_200_000.0
-    df_strong = _make_synthetic_ohlcv(up, volumes=vols)
-
+    df_conv = _make_ma_convergence_df()
     picks = screen_watchlist(
-        {"NVDA": df_strong},
+        {"NVDA": df_conv},
         {"NVDA": "NVIDIA"},
         min_rs=80,
         precomputed_rs_ranks={"NVDA": 92},
+        sector_map={"NVDA": "電子／半導體"},
     )
     assert len(picks) == 1
     assert picks[0].rs_rank == 92
+    assert picks[0].sector == "電子／半導體"
 
 
 def test_cross_asset_and_sectors_embed() -> None:
@@ -257,9 +348,7 @@ def test_multi_webhook_dedup(tmp_path: Path) -> None:
 
 def test_anti_chasing_filter_rejects_parabolic_stock() -> None:
     n = 260
-    # Steady moderate uptrend (passes anti-chasing filter)
-    steady = np.linspace(100.0, 128.0, n)
-    steady[-1] = steady[-2] * 0.992
+    steady_df = _make_ma_convergence_df(n)
     # Parabolic rocket (+80% in last 30 days -> must be rejected!)
     rocket = np.linspace(100.0, 120.0, n)
     rocket[-30:] = np.linspace(120.0, 220.0, 30)
@@ -269,12 +358,12 @@ def test_anti_chasing_filter_rejects_parabolic_stock() -> None:
 
     picks = screen_watchlist(
         {
-            "STEADY": _make_synthetic_ohlcv(steady, volumes=vols),
+            "STEADY": steady_df,
             "ROCKET": _make_synthetic_ohlcv(rocket, volumes=vols),
         },
         {"STEADY": "Steady Co", "ROCKET": "Rocket Co"},
-        min_rs=60,
-        precomputed_rs_ranks={"STEADY": 80, "ROCKET": 99},
+        min_rs=65,
+        precomputed_rs_ranks={"STEADY": 48, "ROCKET": 99},
     )
     tickers = [p.ticker for p in picks]
     assert "STEADY" in tickers
@@ -416,6 +505,151 @@ def test_extended_movers_embeds_and_premarket_schedule() -> None:
     # NYSE Christmas holiday: 2026-12-25 14:00 UTC -> skip
     ok_holiday, _ = should_run_premarket_now(datetime(2026, 12, 25, 14, 0, tzinfo=timezone.utc))
     assert ok_holiday is False
+
+
+def test_tv_scanner_sector_map_and_early_ranking(monkeypatch) -> None:
+    from src.data import tv_scanner
+
+    assert "sector" in tv_scanner.TV_COLUMNS
+    assert "industry" in tv_scanner.TV_COLUMNS
+    assert "Perf.1M" in tv_scanner.TV_COLUMNS
+    assert tv_scanner.translate_sector_zh("Technology Services") == "科技軟件"
+    assert tv_scanner.translate_sector_zh("Electronic Technology") == "電子／半導體"
+    assert tv_scanner.translate_sector_zh("Health Technology") == "醫療科技"
+    assert tv_scanner.translate_sector_zh("Retail Trade") == "零售消費"
+    assert tv_scanner.translate_sector_zh("Non-Energy Minerals") == "金屬原材料"
+    assert tv_scanner.translate_sector_zh("Electronic Technology", is_etf=True) == "板塊 ETF"
+
+    def _row(
+        name: str,
+        sector: str,
+        close: float,
+        e10: float,
+        e20: float,
+        e50: float,
+        e200: float,
+        p1m: float,
+        p3m: float,
+        p6m: float,
+        py: float,
+        avg_vol: float = 1_000_000.0,
+    ) -> dict:
+        rec = {
+            "name": name,
+            "description": f"{name} Inc",
+            "sector": sector,
+            "industry": "Software",
+            "close": close,
+            "high": close * 1.01,
+            "low": close * 0.99,
+            "volume": avg_vol * 0.85,
+            "average_volume_30d_calc": avg_vol,
+            "EMA10": e10,
+            "EMA20": e20,
+            "EMA50": e50,
+            "EMA200": e200,
+            "Perf.1M": p1m,
+            "Perf.3M": p3m,
+            "Perf.6M": p6m,
+            "Perf.Y": py,
+        }
+        return {"s": f"NASDAQ:{name}", "d": [rec[col] for col in tv_scanner.TV_COLUMNS]}
+
+    # Build 55 filler rows so dedup >= 50, plus specific test tickers
+    base_rows = [
+        _row(f"F{i:02d}", "Finance", 50.0, 48.0, 47.0, 49.0, 52.0, -5.0, -10.0, -15.0, -20.0)
+        for i in range(52)
+    ]
+    base_rows.extend(
+        [
+            # Tightly converged, low-extension early stock (moderate RS) -> should rank #1
+            _row("EARLY", "Technology Services", 102.0, 101.2, 100.8, 100.0, 96.0, 4.0, 8.0, 12.0, 16.0),
+            # High-RS more stretched stock (still within caps) -> should rank after EARLY
+            _row("STRETCH", "Electronic Technology", 110.5, 108.0, 104.0, 100.0, 90.0, 18.0, 30.0, 45.0, 60.0),
+            # Rejected: Perf.1M > 20%
+            _row("HOT1M", "Technology Services", 105.0, 103.0, 101.0, 100.0, 95.0, 21.0, 22.0, 25.0, 30.0),
+            # Rejected: close > EMA50 * 1.11
+            _row("HOT50", "Health Technology", 112.0, 109.0, 105.0, 100.0, 92.0, 10.0, 15.0, 20.0, 25.0),
+            # Rejected: EMA10 < EMA20 * 0.995
+            _row("WEAK10", "Retail Trade", 101.0, 99.0, 100.0, 98.0, 94.0, 5.0, 10.0, 15.0, 20.0),
+        ]
+    )
+
+    monkeypatch.setattr(tv_scanner, "_post_tv_scan", lambda payload, timeout=15: base_rows)
+    res = tv_scanner.prefilter_universe_via_tv(
+        {"EARLY": "Early Co", "STRETCH": "Stretch Co"},
+        min_rs=65,
+        include_russell2000=False,
+        include_etfs=False,
+        max_candidates=1,
+    )
+    assert res is not None
+    selected, _rs, _names, sector_map = res
+    assert selected == ["EARLY"]
+    assert sector_map["EARLY"] == "科技軟件"
+    assert sector_map["STRETCH"] == "電子／半導體"
+    assert sector_map["HOT50"] == "醫療科技"
+    assert sector_map["WEAK10"] == "零售消費"
+
+
+def test_watchlist_futu_links_and_discord_formatting() -> None:
+    from src.jobs.watchlist_stock import (
+        _build_criteria_summary_embed,
+        _format_candidate_message,
+        _futu_us_url,
+        _refine_notes_with_llm,
+    )
+
+    assert _futu_us_url("BRK-B") == "https://www.futunn.com/hk/stock/BRK.B-US"
+    assert _futu_us_url("aapl") == "https://www.futunn.com/hk/stock/AAPL-US"
+
+    picks = screen_watchlist(
+        {"BRK-B": _make_ma_convergence_df()},
+        {"BRK-B": "Berkshire Hathaway"},
+        min_rs=65,
+        precomputed_rs_ranks={"BRK-B": 70},
+        sector_map={"BRK-B": "金融"},
+    )
+    assert len(picks) == 1
+    cand = picks[0]
+
+    embed = _build_criteria_summary_embed(
+        trade_date="2026-12-21",
+        universe_size=2500,
+        min_rs=65,
+        candidates=[cand],
+    )
+    assert "[BRK-B](https://www.futunn.com/hk/stock/BRK.B-US)（金融）— 均線匯合剛多頭" in embed["description"]
+    assert f"多頭第 {cand.alignment_age} 日" in embed["description"]
+    assert "均線匯合剛多頭" in embed["description"]
+    assert "多頭後首次回調" in embed["description"]
+
+    msg = _format_candidate_message(
+        cand,
+        "Fresh MA convergence into full bullish stack.",
+        {"resistance": "108.50", "support": "101.20"},
+    )
+    assert msg == (
+        "**[BRK-B](<https://www.futunn.com/hk/stock/BRK.B-US>)**"
+        "（Berkshire Hathaway｜金融）— `均線匯合剛多頭`："
+        "Fresh MA convergence into full bullish stack. ｜ R `108.50` / S `101.20`"
+    )
+
+    captured: dict[str, str] = {}
+
+    class _FakeLLM:
+        is_available = True
+
+        def generate(self, *, system_prompt: str, user_prompt: str, **_kwargs):
+            captured["system"] = system_prompt
+            captured["user"] = user_prompt
+            return '{"BRK-B": "Early 10/20/50/200 EMA alignment emerging from tight coil."}'
+
+    refined = _refine_notes_with_llm(_FakeLLM(), [cand])
+    assert "BRK-B" in refined
+    assert "Fresh MA convergence" in captured["system"]
+    assert "First pullback" in captured["system"]
+    assert '"alignment_age"' in captured["user"]
 
 
 

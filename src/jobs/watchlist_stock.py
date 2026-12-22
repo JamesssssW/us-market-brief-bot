@@ -22,6 +22,12 @@ from src.utils.market_calendar import fetch_fresh_reference_bar
 logger = logging.getLogger(__name__)
 
 
+def _futu_us_url(ticker: str) -> str:
+    """Build Futu HK US-stock quote URL (converting '-' to '.', e.g., BRK-B -> BRK.B)."""
+    futu_sym = ticker.strip().upper().replace("-", ".")
+    return f"https://www.futunn.com/hk/stock/{futu_sym}-US"
+
+
 def _refine_notes_with_llm(
     llm: LLMClient,
     candidates: list[ScreenerCandidate],
@@ -33,7 +39,9 @@ def _refine_notes_with_llm(
     payload = [
         {
             "ticker": c.ticker,
+            "sector": c.sector,
             "setup_type": c.setup_type,
+            "alignment_age": c.alignment_age,
             "close": c.close,
             "change_pct": c.change_pct,
             "ema10": c.ema10,
@@ -49,13 +57,13 @@ def _refine_notes_with_llm(
     ]
     system_prompt = (
         "You are a concise US momentum equity trader writing 1-line technical scan alerts.\n"
-        "For each ticker in the JSON array, write ONE crisp sentence (<= 15 words, no ticker prefix) "
+        "For each ticker in the JSON array, write ONE crisp sentence (<= 16 words, no ticker prefix) "
         "matching the exact style of:\n"
-        "- 'sitting on the 10EMA on lighter volume.'\n"
-        "- 'Pullback into the 10EMA on lighter volume.'\n"
-        "- 'Pullback from the 12/7 high on lighter volume; 10/20/50 EMA still stacked.'\n"
-        "- 'Breakout above 20-day high on 1.8x average volume; 10/20/50 EMA stacked.'\n"
-        "Return ONLY valid JSON mapping ticker -> 1-sentence note. Do not invent dates or prices."
+        "- 'Fresh MA convergence into full bullish stack (day 5); tight 10/20/50 EMA coil.'\n"
+        "- 'Early 10/20/50/200 EMA alignment (day 3) emerging from a 2.6% convergence band.'\n"
+        "- 'First pullback into the 10EMA on lighter volume (day 14 of stack).'\n"
+        "- 'First pullback into the rising 20EMA on lighter volume; uptrend intact.'\n"
+        "Return ONLY valid JSON mapping ticker -> 1-sentence note. Do not invent dates, days, or prices."
     )
     raw = llm.generate(
         system_prompt=system_prompt,
@@ -79,11 +87,8 @@ def _refine_notes_with_llm(
 
 
 SETUP_LABELS_ZH = {
-    "pullback_10ema": "10EMA回踩",
-    "pullback_20ema": "20EMA回踩",
-    "pullback_50ema": "50EMA回踩",
-    "pullback_high": "高位縮量回調",
-    "breakout": "放量突破",
+    "ma_convergence": "均線匯合剛多頭",
+    "first_pullback": "多頭後首次回調",
 }
 
 
@@ -94,21 +99,26 @@ def _build_criteria_summary_embed(
     min_rs: int,
     candidates: list[ScreenerCandidate],
 ) -> dict[str, Any]:
-    picks_line = "、".join(
-        f"`{c.ticker}` ({SETUP_LABELS_ZH.get(c.setup_type, c.setup_type)})"
+    stock_min_rs = max(40, min_rs - 20)
+    etf_min_rs = max(35, stock_min_rs - 5)
+    picks_lines = [
+        f"・[{c.ticker}]({_futu_us_url(c.ticker)})（{c.sector or '未分類'}）— "
+        f"{SETUP_LABELS_ZH.get(c.setup_type, c.setup_type)}（多頭第 {c.alignment_age} 日）"
         for c in candidates
-    )
+    ]
     desc = "\n".join(
         [
             f"**掃描範圍**：S&P 500 + Nasdaq-100 + 羅素 2000 + 熱門 AI 股 + 大小板塊 ETF（共 {universe_size:,} 隻）",
             "",
-            "**選股條件（防追高版）**",
+            "**選股條件（起漲段防追高版）**",
             "・**流動性**：股價 ≥ $15、20 日均量 ≥ 30 萬股、日均成交額 ≥ $1,500 萬",
-            f"・**趨勢與強弱**：多頭排列（`EMA20 > EMA50 > EMA200` 且 `EMA50` 向上）、IBD RS ≥ {min_rs}（ETF ≥ {max(50, min_rs - 15)}）",
-            "・**防追高上限**：收市 ≤ `EMA50` +12%、≤ `EMA200` +35%；近 1 個月升幅 ≤ 22%、近 3 個月 ≤ 45%",
-            "・**入場形態**：縮量回踩 `10EMA / 20EMA / 50EMA`、近 10 日高位縮量回調（1.5%–7.5%），或未過熱之放量突破 20 日高位（≥1.3x 均量）",
+            f"・**強弱門檻**：IBD RS ≥ {stock_min_rs}（ETF ≥ {etf_min_rs}），預篩優先揀均線最收斂、乖離最低之早期股",
+            "・**全域防追高**：收市 ≤ `EMA50` +10%、≤ `EMA200` +25%；1M ≤ 18%、3M ≤ 32%、6M ≤ 50%",
+            "・**均線匯合剛多頭**：完整多頭排列維持 1–12 日，近 25 日 10/20/50EMA 收斂 ≤ 3.8%（`EMA50` ≤ +8.5%、`EMA200` ≤ +22%、1M ≤ 16%、3M ≤ 30%、6M ≤ 45%、收市 ≥ `10EMA`×0.99、單日跌幅 ≤ 2.5%）",
+            "・**多頭後首次回調**：多頭第 4–40 日（`EMA50` 向上，允許近 2 日回踩 20EMA 時 `10EMA` 微跌至 `20EMA`×0.995），之前無完整回調反彈循環，今日縮量回踩 `10EMA / 20EMA`（單日跌幅 ≤ 4.5%）",
             "",
-            f"**今日入選（{len(candidates)} 隻，A→Z）**：{picks_line}",
+            f"**今日入選（{len(candidates)} 隻，A→Z）**",
+            *picks_lines,
         ]
     )
     return {
@@ -116,6 +126,23 @@ def _build_criteria_summary_embed(
         "description": desc[:4000],
         "color": 0x22C55E,
     }
+
+
+def _format_candidate_message(
+    cand: ScreenerCandidate,
+    note: str,
+    sr_info: dict[str, Any],
+) -> str:
+    sr_tags: list[str] = []
+    if sr_info.get("resistance"):
+        sr_tags.append(f"R `{sr_info['resistance']}`")
+    if sr_info.get("support"):
+        sr_tags.append(f"S `{sr_info['support']}`")
+    sr_suffix = f" ｜ {' / '.join(sr_tags)}" if sr_tags else ""
+    setup_zh = SETUP_LABELS_ZH.get(cand.setup_type, cand.setup_type)
+    url = _futu_us_url(cand.ticker)
+    meta = f"{cand.company_name}｜{cand.sector}" if cand.sector else cand.company_name
+    return f"**[{cand.ticker}](<{url}>)**（{meta}）— `{setup_zh}`：{note}{sr_suffix}"
 
 
 def run_watchlist(
@@ -144,9 +171,10 @@ def run_watchlist(
 
     prefilter = prefilter_universe_via_tv(universe, min_rs=config.watchlist_min_rs)
     precomputed_rs: dict[str, int] | None = None
+    sector_map: dict[str, str] | None = None
     scanned_universe_size = len(universe)
     if prefilter is not None:
-        fetch_tickers, precomputed_rs, universe = prefilter
+        fetch_tickers, precomputed_rs, universe, sector_map = prefilter
         scanned_universe_size = max(len(universe), len(precomputed_rs))
     else:
         fetch_tickers = list(universe.keys())
@@ -160,6 +188,7 @@ def run_watchlist(
         include_breakouts=config.watchlist_include_breakouts,
         max_stocks=cap,
         precomputed_rs_ranks=precomputed_rs,
+        sector_map=sector_map,
     )
 
     if not candidates:
@@ -206,21 +235,16 @@ def run_watchlist(
             note = note[len(cand.ticker) + 1 :].strip()
 
         sr_info = build_stock_sr_overlays(cand.df_with_indicators, display_bars=125)
+        chart_company_name = f"{cand.company_name}（{cand.sector}）" if cand.sector else cand.company_name
         chart_path = render_candlestick_chart(
             cand.df_with_indicators,
             ticker=cand.ticker,
-            company_name=cand.company_name,
+            company_name=chart_company_name,
             out_path=job_out / f"{cand.ticker}.png",
             display_bars=125,
             overlays=sr_info["overlays"],
         )
-        sr_tags: list[str] = []
-        if sr_info["resistance"]:
-            sr_tags.append(f"R `{sr_info['resistance']}`")
-        if sr_info["support"]:
-            sr_tags.append(f"S `{sr_info['support']}`")
-        sr_suffix = f" ｜ {' / '.join(sr_tags)}" if sr_tags else ""
-        message_text = f"{cand.ticker} - {note}{sr_suffix}"
+        message_text = _format_candidate_message(cand, note, sr_info)
         client.send(content=message_text, attachments=[chart_path])
         sent_tickers.append(cand.ticker)
 
