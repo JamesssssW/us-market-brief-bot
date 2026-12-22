@@ -122,7 +122,15 @@ class LLMClient:
                 json=body,
                 timeout=(connect_timeout, read_timeout),
             )
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                detail = (getattr(resp, "text", "") or "").strip().replace("\n", " ")[:300]
+                logger.warning(
+                    "Local LLM (%s) returned HTTP %d: %s; falling back to cloud LLM.",
+                    model_id,
+                    resp.status_code,
+                    detail or getattr(resp, "reason", ""),
+                )
+                return None
             data = resp.json()
             choices = data.get("choices") or []
             if choices:
