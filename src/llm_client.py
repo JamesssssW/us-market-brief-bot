@@ -12,7 +12,8 @@ from src.config import Config
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_LOCAL_LLM_MODEL = "qwen3.6"
+DEFAULT_LOCAL_LLM_MODEL = "qwen4:35b-a3b"
+DEFAULT_LOCAL_REASONING_EFFORT = "none"
 DEFAULT_LOCAL_CONNECT_TIMEOUT = 4.0
 DEFAULT_LOCAL_READ_TIMEOUT = 120.0
 
@@ -106,7 +107,7 @@ class LLMClient:
         connect_timeout = _parse_timeout_env("LOCAL_LLM_CONNECT_TIMEOUT", DEFAULT_LOCAL_CONNECT_TIMEOUT)
         read_timeout = _parse_timeout_env("LOCAL_LLM_TIMEOUT", DEFAULT_LOCAL_READ_TIMEOUT)
         headers = _build_local_headers()
-        body = {
+        body: dict[str, object] = {
             "model": model_id,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -115,6 +116,9 @@ class LLMClient:
                 {"role": "user", "content": user_prompt},
             ],
         }
+        reasoning_effort = os.getenv("LOCAL_LLM_REASONING_EFFORT", DEFAULT_LOCAL_REASONING_EFFORT).strip()
+        if reasoning_effort and reasoning_effort.lower() != "omit":
+            body["reasoning_effort"] = reasoning_effort
         try:
             resp = requests.post(
                 url,
