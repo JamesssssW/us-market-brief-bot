@@ -48,6 +48,13 @@ jobs:
           DISCORD_WEBHOOK_DAILY_BRIEF_2: ${{ secrets.DISCORD_WEBHOOK_DAILY_BRIEF_2 }}
           DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          LOCAL_LLM_BASE_URL: ${{ secrets.LOCAL_LLM_BASE_URL }}
+          LOCAL_LLM_MODEL: ${{ vars.LOCAL_LLM_MODEL }}
+          LOCAL_LLM_API_KEY: ${{ secrets.LOCAL_LLM_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_FREE_MODELS: ${{ vars.OPENROUTER_FREE_MODELS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}

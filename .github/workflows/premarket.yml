@@ -41,6 +41,11 @@ jobs:
           DISCORD_SYNC_ALL_JOBS: ${{ secrets.DISCORD_SYNC_ALL_JOBS }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LOCAL_LLM_BASE_URL: ${{ secrets.LOCAL_LLM_BASE_URL }}
+          LOCAL_LLM_MODEL: ${{ vars.LOCAL_LLM_MODEL }}
+          LOCAL_LLM_API_KEY: ${{ secrets.LOCAL_LLM_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
@@ -49,6 +54,7 @@ jobs:
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
           JIN10_MCP_TOKEN: ${{ secrets.JIN10_MCP_TOKEN }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openai/gpt-4o-mini' }}
+          OPENROUTER_FREE_MODELS: ${{ vars.OPENROUTER_FREE_MODELS }}
           MIN_MARKET_CAP_USD: ${{ vars.MIN_MARKET_CAP_USD || '5000000000' }}
           MOVER_THRESHOLD_PCT: ${{ vars.MOVER_THRESHOLD_PCT || '5.0' }}
           INCLUDE_SOURCE_LINKS: ${{ vars.INCLUDE_SOURCE_LINKS || 'true' }}

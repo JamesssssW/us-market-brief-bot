@@ -652,6 +652,71 @@ def test_watchlist_futu_links_and_discord_formatting() -> None:
     assert '"alignment_age"' in captured["user"]
 
 
+def test_local_llm_priority_and_fallback_to_openrouter(monkeypatch) -> None:
+    import requests as req_mod
+    from types import SimpleNamespace
+    from src.llm_client import LLMClient
+
+    cfg = SimpleNamespace(
+        llm_provider="openrouter",
+        llm_model="",
+        gemini_api_key="",
+        openai_api_key="",
+        openai_base_url="",
+        openrouter_api_key="or-key",
+        openrouter_model="openai/gpt-4o-mini",
+        openrouter_fallback_model="google/gemini-2.5-flash-lite",
+        anthropic_api_key="",
+    )
+
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "https://llm.example.com")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "qwen3.6")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cf-id")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "cf-secret")
+    monkeypatch.delenv("LOCAL_LLM_API_KEY", raising=False)
+
+    calls: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise req_mod.HTTPError(f"{self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    def _ok_local(url: str, headers: dict, json: dict, timeout):
+        calls.append({"url": url, "headers": headers, "json": json, "timeout": timeout})
+        return _FakeResp(200, {"model": "qwen3.6", "choices": [{"message": {"content": "US_LOCAL_OK"}}]})
+
+    monkeypatch.setattr(req_mod, "post", _ok_local)
+    assert LLMClient(cfg).generate(system_prompt="sys", user_prompt="usr") == "US_LOCAL_OK"
+    assert len(calls) == 1
+    assert calls[0]["url"] == "https://llm.example.com/v1/chat/completions"
+    assert calls[0]["headers"]["CF-Access-Client-Id"] == "cf-id"
+    assert calls[0]["headers"]["CF-Access-Client-Secret"] == "cf-secret"
+    assert calls[0]["timeout"] == (4.0, 120.0)
+
+    urls: list[str] = []
+
+    def _down_local(url: str, headers: dict, json: dict, timeout):
+        urls.append(url)
+        if "llm.example.com" in url:
+            raise req_mod.ConnectTimeout("PC powered off")
+        if not json["model"].endswith(":free"):
+            return _FakeResp(402, {})
+        return _FakeResp(200, {"model": json["model"], "choices": [{"message": {"content": "US_FALLBACK_FREE"}}]})
+
+    monkeypatch.setattr(req_mod, "post", _down_local)
+    assert LLMClient(cfg).generate(system_prompt="sys", user_prompt="usr") == "US_FALLBACK_FREE"
+    assert urls[0] == "https://llm.example.com/v1/chat/completions"
+    assert "openrouter.ai" in urls[-1]
+
+
 
 
 
