@@ -33,8 +33,9 @@ python main.py aftermarket --dry-run --force
 | `DISCORD_WEBHOOK_WATCHLIST` | `#watchlist-stock` 頻道 Webhook |
 | `DISCORD_WEBHOOK_INDEX` | 指數技術分析頻道 Webhook |
 | `OPENROUTER_API_KEY` | OpenRouter API Key（預設 `openai/gpt-4o-mini` → `google/gemini-2.5-flash-lite` → `:free` 免費層；亦支援 `GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`） |
-| `LOCAL_LLM_BASE_URL` | 選填：優先使用之本機 LLM Cloudflare Tunnel URL（如 `https://llm.yourdomain.com`，連唔到即 4 秒 fast-fail 退回雲端／`:free`） |
-| `LOCAL_LLM_MODEL` | 選填（GitHub **Variable**）：本機模型名稱（預設 `qwen3.6`，如 `gemma4:12b`） |
-| `LOCAL_LLM_API_KEY` | 選填：若本機端點需要 Bearer Token 時填寫 |
-| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | 選填：Cloudflare Access Service Token（保護 Tunnel 端點） |
+| `LOCAL_LLM_BASE_URL` | 選填：優先使用之本機 LLM 網址（**推薦 Tailscale 內網**：如 `http://100.x.y.z:11434`，連唔到即 4 秒 fast-fail 退回雲端／`:free`） |
+| `LOCAL_LLM_MODEL` | 選填（GitHub **Variable**）：本機模型名稱（預設 `qwen3.6`，如 `gemma4:12b`、`qwen3.6:35b-a3b`） |
+| `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET` | 選填：**Tailscale OAuth Client**（免費、免域名、免信用卡；預設 tag `tag:ci`，可用 Variable `TS_TAGS` 覆寫） |
+| `LOCAL_LLM_API_KEY` | 選填：若使用 ngrok Traffic Policy 或反代 Bearer Token 時填寫 |
+| `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` | 選填：若改用 Cloudflare Tunnel + Access Service Token 時填寫 |
 | `JIN10_MCP_TOKEN` | 金十數據 MCP Token（7×24 快訊與財經日曆） |
