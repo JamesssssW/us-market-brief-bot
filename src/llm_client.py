@@ -101,19 +101,30 @@ class LLMClient:
         *,
         override_model: str | None = None,
     ) -> Optional[str]:
-        """Call OpenRouter with automatic fallback to openrouter_fallback_model."""
+        """Call OpenRouter with automatic fallback to openrouter_fallback_model and :free tier."""
+        import os
+
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.config.openrouter_api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "https://github.com/JamesssssW/us-stock-discord-bot",
-            "X-Title": "US Stock Discord Bot",
+            "HTTP-Referer": "https://github.com/JamesssssW/us-market-brief-bot",
+            "X-Title": "US Market Brief Bot",
         }
-        primary = override_model or self.model or self.config.openrouter_model
-        models_to_try = [primary]
-        fb = self.config.openrouter_fallback_model
-        if fb and fb not in models_to_try:
-            models_to_try.append(fb)
+        free_raw = os.getenv("OPENROUTER_FREE_MODELS", "").strip()
+        free_models = (
+            [m.strip() for m in free_raw.split(",") if m.strip()]
+            if free_raw
+            else ["z-ai/glm-5.3:free", "google/gemma-4-31b-it:free", "openrouter/free"]
+        )
+        models_to_try: list[str] = []
+        for candidate in (
+            override_model or self.model or self.config.openrouter_model,
+            self.config.openrouter_fallback_model,
+            *free_models,
+        ):
+            if candidate and candidate not in models_to_try:
+                models_to_try.append(candidate)
 
         last_err: Exception | None = None
         for model_id in models_to_try:
@@ -121,7 +132,7 @@ class LLMClient:
                 body = {
                     "model": model_id,
                     "temperature": temperature,
-                    "max_tokens": max(max_tokens, 2000),
+                    "max_tokens": max_tokens,
                     "messages": [
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
