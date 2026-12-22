@@ -119,33 +119,54 @@ class LLMClient:
         reasoning_effort = os.getenv("LOCAL_LLM_REASONING_EFFORT", DEFAULT_LOCAL_REASONING_EFFORT).strip()
         if reasoning_effort and reasoning_effort.lower() != "omit":
             body["reasoning_effort"] = reasoning_effort
-        try:
-            resp = requests.post(
-                url,
-                headers=headers,
-                json=body,
-                timeout=(connect_timeout, read_timeout),
-            )
-            if resp.status_code >= 400:
-                detail = (getattr(resp, "text", "") or "").strip().replace("\n", " ")[:300]
-                logger.warning(
-                    "Local LLM (%s) returned HTTP %d: %s; falling back to cloud LLM.",
-                    model_id,
-                    resp.status_code,
-                    detail or getattr(resp, "reason", ""),
+        for attempt in range(1, 3):
+            try:
+                resp = requests.post(
+                    url,
+                    headers=headers,
+                    json=body,
+                    timeout=(connect_timeout, read_timeout),
                 )
+                if resp.status_code >= 400:
+                    detail = (getattr(resp, "text", "") or "").strip().replace("\n", " ")[:300]
+                    is_cold_load_crash = (
+                        resp.status_code == 500
+                        and (
+                            "shared object initialization failed" in detail
+                            or "0xc0000409" in detail
+                            or "llama-server process has terminated" in detail
+                        )
+                    )
+                    if is_cold_load_crash and attempt == 1:
+                        import time
+
+                        logger.warning(
+                            "Local LLM (%s) hit transient HTTP 500 cold-load crash (%s); retrying once...",
+                            model_id,
+                            detail[:140],
+                        )
+                        time.sleep(3.0)
+                        continue
+                    logger.warning(
+                        "Local LLM (%s) returned HTTP %d: %s; falling back to cloud LLM.",
+                        model_id,
+                        resp.status_code,
+                        detail or getattr(resp, "reason", ""),
+                    )
+                    return None
+                data = resp.json()
+                choices = data.get("choices") or []
+                if choices:
+                    text = (choices[0].get("message", {}).get("content") or "").strip()
+                    if text:
+                        actual = data.get("model") or model_id
+                        logger.info("Generated copy via Local LLM (%s, %d chars).", actual, len(text))
+                        return text
+                logger.warning("Local LLM (%s) returned empty content; falling back to cloud LLM.", model_id)
                 return None
-            data = resp.json()
-            choices = data.get("choices") or []
-            if choices:
-                text = (choices[0].get("message", {}).get("content") or "").strip()
-                if text:
-                    actual = data.get("model") or model_id
-                    logger.info("Generated copy via Local LLM (%s, %d chars).", actual, len(text))
-                    return text
-            logger.warning("Local LLM (%s) returned empty content; falling back to cloud LLM.", model_id)
-        except Exception as exc:
-            logger.warning("Local LLM (%s) unavailable, falling back to cloud LLM: %s", model_id, exc)
+            except Exception as exc:
+                logger.warning("Local LLM (%s) unavailable, falling back to cloud LLM: %s", model_id, exc)
+                return None
         return None
 
     def generate(
