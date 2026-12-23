@@ -699,7 +699,7 @@ def test_local_llm_priority_and_fallback_to_openrouter(monkeypatch) -> None:
     assert calls[0]["url"] == "https://llm.example.com/v1/chat/completions"
     assert calls[0]["headers"]["CF-Access-Client-Id"] == "cf-id"
     assert calls[0]["headers"]["CF-Access-Client-Secret"] == "cf-secret"
-    assert calls[0]["timeout"] == (4.0, 120.0)
+    assert calls[0]["timeout"] == (4.0, 300.0)
 
     urls: list[str] = []
 

@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_LOCAL_LLM_MODEL = "qwen4:35b-a3b"
 DEFAULT_LOCAL_REASONING_EFFORT = "none"
 DEFAULT_LOCAL_CONNECT_TIMEOUT = 4.0
-DEFAULT_LOCAL_READ_TIMEOUT = 120.0
+DEFAULT_LOCAL_READ_TIMEOUT = 300.0
 
 
 def _resolve_local_chat_url(raw_base_url: str) -> str:
