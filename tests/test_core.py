@@ -717,8 +717,108 @@ def test_local_llm_priority_and_fallback_to_openrouter(monkeypatch) -> None:
     assert "openrouter.ai" in urls[-1]
 
 
+def test_llm_client_circuit_breakers_and_openrouter_skip(monkeypatch) -> None:
+    import requests as req_mod
+    from types import SimpleNamespace
+    from src.llm_client import LLMClient
+
+    cfg = SimpleNamespace(
+        llm_provider="openai",
+        llm_model="nvidia/nemotron-3.5-super-vl:free",
+        gemini_api_key="",
+        openai_api_key="oa-key",
+        openai_base_url="https://openrouter.ai/api/v1",
+        openrouter_api_key="or-key",
+        openrouter_model="openai/gpt-4o-mini",
+        openrouter_fallback_model="google/gemini-2.5-flash-lite",
+        anthropic_api_key="",
+    )
+
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "https://llm.example.com")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "qwen4:35b-a3b")
+    monkeypatch.delenv("OPENROUTER_FREE_MODELS", raising=False)
+
+    calls: list[tuple[str, str]] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict, text: str = ""):
+            self.status_code = status_code
+            self.ok = status_code < 400
+            self.text = text
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise req_mod.HTTPError(f"{self.status_code}")
+
+        def json(self) -> dict:
+            return self._payload
+
+    def _fake_post(url: str, headers: dict | None = None, json: dict | None = None, timeout=None):
+        model = (json or {}).get("model", "")
+        calls.append((url, model))
+        if "llm.example.com" in url:
+            raise req_mod.ConnectTimeout("PC powered off")
+        if model == "nvidia/nemotron-3.5-super-vl:free" and headers and headers.get("Authorization") == "Bearer oa-key":
+            # Simulate reasoning model hitting max_tokens with empty content
+            return _FakeResp(
+                200,
+                {
+                    "model": model,
+                    "choices": [{"finish_reason": "length", "message": {"content": "", "reasoning": "thinking..."}}],
+                },
+            )
+        if model in ("openai/gpt-4o-mini", "google/gemini-2.5-flash-lite"):
+            return _FakeResp(402, {}, "Payment Required")
+        if model == "recursive/flint-v1.1:free":
+            return _FakeResp(
+                200,
+                {"model": model, "choices": [{"finish_reason": "stop", "message": {"content": "FREE_OK"}}]},
+            )
+        return _FakeResp(429, {}, "rate limited")
+
+    monkeypatch.setattr(req_mod, "post", _fake_post)
+    client = LLMClient(cfg, timeout=15, call_budget_seconds=60, total_budget_seconds=120)
+
+    # First call: tries Local (timeout -> tripped), Primary (length-empty -> tripped),
+    # OpenRouter paid 402 (skipped for future calls), then succeeds on flint-v1.1:free.
+    assert client.generate(system_prompt="sys", user_prompt="usr") == "FREE_OK"
+    assert calls[0][0] == "https://llm.example.com/v1/chat/completions"
+    assert calls[-1][1] == "recursive/flint-v1.1:free"
+
+    # Second call: skips Local, skips Primary, skips 402 paid models -> goes straight to flint-v1.1:free!
+    calls.clear()
+    assert client.generate(system_prompt="sys", user_prompt="usr2") == "FREE_OK"
+    assert len(calls) == 1
+    assert calls[0][1] == "recursive/flint-v1.1:free"
 
 
+def test_llm_client_total_budget_exhaustion(monkeypatch) -> None:
+    import requests as req_mod
+    from types import SimpleNamespace
+    from src.llm_client import LLMClient
 
+    cfg = SimpleNamespace(
+        llm_provider="openai",
+        llm_model="slow-model",
+        gemini_api_key="",
+        openai_api_key="oa-key",
+        openai_base_url="https://api.example.com/v1",
+        openrouter_api_key="",
+        openrouter_model="openai/gpt-4o-mini",
+        openrouter_fallback_model="google/gemini-2.5-flash-lite",
+        anthropic_api_key="",
+    )
+    monkeypatch.delenv("LOCAL_LLM_BASE_URL", raising=False)
 
+    post_count = 0
 
+    def _never_called(*_args, **_kwargs):
+        nonlocal post_count
+        post_count += 1
+        raise AssertionError("Should not call HTTP when total budget is exhausted")
+
+    monkeypatch.setattr(req_mod, "post", _never_called)
+    client = LLMClient(cfg, total_budget_seconds=0.5)
+    assert client.generate(system_prompt="sys", user_prompt="usr") is None
+    assert post_count == 0

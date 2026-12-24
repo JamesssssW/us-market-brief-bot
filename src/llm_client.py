@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from typing import Optional
 
 import requests
@@ -16,6 +18,21 @@ DEFAULT_LOCAL_LLM_MODEL = "qwen4:35b-a3b"
 DEFAULT_LOCAL_REASONING_EFFORT = "none"
 DEFAULT_LOCAL_CONNECT_TIMEOUT = 4.0
 DEFAULT_LOCAL_READ_TIMEOUT = 300.0
+
+DEFAULT_CLOUD_CONNECT_TIMEOUT = 8.0
+DEFAULT_CLOUD_READ_TIMEOUT = 25.0
+DEFAULT_CALL_BUDGET_SECONDS = 90.0
+DEFAULT_TOTAL_BUDGET_SECONDS = 240.0
+MIN_ATTEMPT_TIMEOUT_SECONDS = 1.0
+
+DEFAULT_OPENROUTER_FREE_MODELS: tuple[str, ...] = (
+    "recursive/flint-v1.1:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "z-ai/glm-5.3:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "openrouter/free",
+)
 
 
 def _resolve_local_chat_url(raw_base_url: str) -> str:
@@ -55,13 +72,58 @@ def _build_local_headers() -> dict[str, str]:
     return headers
 
 
+def _extract_choice_text(data: dict) -> tuple[str, str, bool]:
+    """Return (content, finish_reason, has_reasoning) from an OpenAI-compatible response."""
+    choices = data.get("choices") or []
+    if not choices:
+        return "", "", False
+    choice = choices[0] or {}
+    message = choice.get("message") or {}
+    text = (message.get("content") or "").strip()
+    finish_reason = str(choice.get("finish_reason") or "")
+    has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content"))
+    return text, finish_reason, has_reasoning
+
+
+class _NonRetryableCloudError(RuntimeError):
+    """Raised when a cloud provider error should trip the per-run circuit breaker."""
+
+
 class LLMClient:
     """Unified REST client for Local LLM (Cloudflare Tunnel), Gemini, OpenAI (or compatible), and Anthropic."""
 
-    def __init__(self, config: Config, timeout: int = 45) -> None:
+    def __init__(
+        self,
+        config: Config,
+        timeout: int | float | None = None,
+        *,
+        call_budget_seconds: float | None = None,
+        total_budget_seconds: float | None = None,
+    ) -> None:
         self.config = config
-        self.timeout = timeout
+        self.timeout = (
+            float(timeout)
+            if timeout is not None
+            else _parse_timeout_env("LLM_TIMEOUT_SECONDS", DEFAULT_CLOUD_READ_TIMEOUT)
+        )
+        self.call_budget_seconds = (
+            float(call_budget_seconds)
+            if call_budget_seconds is not None
+            else _parse_timeout_env("LLM_CALL_BUDGET_SECONDS", DEFAULT_CALL_BUDGET_SECONDS)
+        )
+        self.total_budget_seconds = (
+            float(total_budget_seconds)
+            if total_budget_seconds is not None
+            else _parse_timeout_env("LLM_TOTAL_BUDGET_SECONDS", DEFAULT_TOTAL_BUDGET_SECONDS)
+        )
         self.provider, self.model = self._resolve_provider()
+
+        # Thread-safe per-run circuit breakers and wall-clock budget state
+        self._state_lock = threading.Lock()
+        self._local_disabled = False
+        self._primary_cloud_disabled = False
+        self._openrouter_skip_models: set[str] = set()
+        self._run_deadline: float | None = None
 
     def _resolve_provider(self) -> tuple[Optional[str], Optional[str]]:
         explicit = self.config.llm_provider
@@ -91,6 +153,79 @@ class LLMClient:
     def is_available(self) -> bool:
         return bool(os.getenv("LOCAL_LLM_BASE_URL", "").strip() or self.provider is not None)
 
+    def _start_call_deadline(self) -> Optional[float]:
+        """Compute the wall-clock deadline for a generate() call under the per-run total budget."""
+        now = time.monotonic()
+        with self._state_lock:
+            if self._run_deadline is None:
+                self._run_deadline = now + self.total_budget_seconds
+            remaining_total = self._run_deadline - now
+        if remaining_total < MIN_ATTEMPT_TIMEOUT_SECONDS:
+            return None
+        return now + min(self.call_budget_seconds, remaining_total)
+
+    def _effective_timeout(
+        self,
+        deadline: float | None,
+        max_read_timeout: float | None = None,
+    ) -> Optional[tuple[float, float]]:
+        read_cap = float(max_read_timeout if max_read_timeout is not None else self.timeout)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining < MIN_ATTEMPT_TIMEOUT_SECONDS:
+                return None
+            read_timeout = min(read_cap, remaining)
+        else:
+            read_timeout = read_cap
+        connect_timeout = min(DEFAULT_CLOUD_CONNECT_TIMEOUT, read_timeout)
+        return (connect_timeout, read_timeout)
+
+    def _is_local_disabled(self) -> bool:
+        with self._state_lock:
+            return self._local_disabled
+
+    def _trip_local_breaker(self, reason: str) -> None:
+        with self._state_lock:
+            already = self._local_disabled
+            self._local_disabled = True
+        if not already:
+            logger.warning(
+                "Local LLM circuit breaker tripped for this run (%s); skipping subsequent local attempts.",
+                reason,
+            )
+
+    def _is_primary_cloud_disabled(self) -> bool:
+        with self._state_lock:
+            return self._primary_cloud_disabled
+
+    def _trip_primary_cloud_breaker(self, reason: str) -> None:
+        with self._state_lock:
+            already = self._primary_cloud_disabled
+            self._primary_cloud_disabled = True
+        if not already:
+            logger.warning(
+                "Primary cloud LLM (%s/%s) circuit breaker tripped for this run (%s); "
+                "skipping subsequent attempts to this provider.",
+                self.provider,
+                self.model,
+                reason,
+            )
+
+    def _is_openrouter_model_skipped(self, model_id: str) -> bool:
+        with self._state_lock:
+            return model_id in self._openrouter_skip_models
+
+    def _skip_openrouter_model(self, model_id: str, reason: str) -> None:
+        with self._state_lock:
+            already = model_id in self._openrouter_skip_models
+            self._openrouter_skip_models.add(model_id)
+        if not already:
+            logger.warning(
+                "OpenRouter model %s skipped for remainder of this run (%s).",
+                model_id,
+                reason,
+            )
+
     def _call_local_llm(
         self,
         system_prompt: str,
@@ -100,6 +235,9 @@ class LLMClient:
     ) -> Optional[str]:
         raw_base = os.getenv("LOCAL_LLM_BASE_URL", "").strip()
         if not raw_base:
+            return None
+        if self._is_local_disabled():
+            logger.debug("Skipping Local LLM because per-run circuit breaker is open.")
             return None
 
         url = _resolve_local_chat_url(raw_base)
@@ -138,8 +276,6 @@ class LLMClient:
                         )
                     )
                     if is_cold_load_crash and attempt == 1:
-                        import time
-
                         logger.warning(
                             "Local LLM (%s) hit transient HTTP 500 cold-load crash (%s); retrying once...",
                             model_id,
@@ -153,19 +289,25 @@ class LLMClient:
                         resp.status_code,
                         detail or getattr(resp, "reason", ""),
                     )
+                    self._trip_local_breaker(f"HTTP {resp.status_code}")
                     return None
                 data = resp.json()
-                choices = data.get("choices") or []
-                if choices:
-                    text = (choices[0].get("message", {}).get("content") or "").strip()
-                    if text:
-                        actual = data.get("model") or model_id
-                        logger.info("Generated copy via Local LLM (%s, %d chars).", actual, len(text))
-                        return text
-                logger.warning("Local LLM (%s) returned empty content; falling back to cloud LLM.", model_id)
+                text, finish_reason, has_reasoning = _extract_choice_text(data)
+                if text:
+                    actual = data.get("model") or model_id
+                    logger.info("Generated copy via Local LLM (%s, %d chars).", actual, len(text))
+                    return text
+                logger.warning(
+                    "Local LLM (%s) returned empty content (finish_reason=%r, has_reasoning=%s); "
+                    "falling back to cloud LLM.",
+                    model_id,
+                    finish_reason,
+                    has_reasoning,
+                )
                 return None
             except Exception as exc:
                 logger.warning("Local LLM (%s) unavailable, falling back to cloud LLM: %s", model_id, exc)
+                self._trip_local_breaker(type(exc).__name__)
                 return None
         return None
 
@@ -182,7 +324,15 @@ class LLMClient:
             logger.info("No LOCAL_LLM_BASE_URL or LLM API key configured; using deterministic fallback copy.")
             return None
 
-        # 0. Priority: Local LLM via Cloudflare Tunnel (fast-fail when PC is off)
+        deadline = self._start_call_deadline()
+        if deadline is None:
+            logger.warning(
+                "Total LLM wall-clock budget (%.1fs) exhausted for this run; using deterministic fallback copy.",
+                self.total_budget_seconds,
+            )
+            return None
+
+        # 0. Priority: Local LLM via Tailscale/Tunnel (fast-fail + per-run circuit breaker when PC is off)
         local_text = self._call_local_llm(system_prompt, user_prompt, temperature, max_tokens)
         if local_text:
             return local_text
@@ -191,24 +341,54 @@ class LLMClient:
             logger.info("No cloud LLM API key configured; using deterministic fallback copy.")
             return None
 
-        try:
-            if self.provider == "gemini":
-                res = self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
-            elif self.provider == "openai":
-                res = self._call_openai(system_prompt, user_prompt, temperature, max_tokens)
-            elif self.provider == "openrouter":
-                res = self._call_openrouter(system_prompt, user_prompt, temperature, max_tokens)
-            elif self.provider == "anthropic":
-                res = self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens)
-            else:
-                res = None
-            if res:
-                return res
-        except Exception as exc:
-            logger.warning("LLM request (%s/%s) failed: %s", self.provider, self.model, exc)
+        if time.monotonic() >= deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
+            logger.warning("LLM call budget exhausted before cloud fallback; using deterministic fallback copy.")
+            return None
 
-        # Automatic fallback to OpenRouter (e.g. openai/gpt-4o-mini) if primary provider failed/rate-limited
+        if not self._is_primary_cloud_disabled():
+            try:
+                if self.provider == "gemini":
+                    res = self._call_gemini(system_prompt, user_prompt, temperature, max_tokens, deadline=deadline)
+                elif self.provider == "openai":
+                    res = self._call_openai(system_prompt, user_prompt, temperature, max_tokens, deadline=deadline)
+                elif self.provider == "openrouter":
+                    res = self._call_openrouter(
+                        system_prompt,
+                        user_prompt,
+                        temperature,
+                        max_tokens,
+                        deadline=deadline,
+                    )
+                elif self.provider == "anthropic":
+                    res = self._call_anthropic(system_prompt, user_prompt, temperature, max_tokens, deadline=deadline)
+                else:
+                    res = None
+                if res:
+                    return res
+            except _NonRetryableCloudError as exc:
+                logger.warning("LLM request (%s/%s) failed: %s", self.provider, self.model, exc)
+                self._trip_primary_cloud_breaker(str(exc)[:120])
+            except requests.exceptions.RequestException as exc:
+                logger.warning("LLM request (%s/%s) failed: %s", self.provider, self.model, exc)
+                if self.provider != "openrouter":
+                    self._trip_primary_cloud_breaker(type(exc).__name__)
+            except Exception as exc:
+                logger.warning("LLM request (%s/%s) failed: %s", self.provider, self.model, exc)
+        else:
+            logger.debug(
+                "Skipping primary cloud LLM (%s/%s) because per-run circuit breaker is open.",
+                self.provider,
+                self.model,
+            )
+
+        # Automatic fallback to OpenRouter if primary provider failed/rate-limited/tripped
         if self.provider != "openrouter" and self.config.openrouter_api_key:
+            if time.monotonic() >= deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
+                logger.warning(
+                    "LLM call budget (%.1fs) exhausted before OpenRouter fallback; using deterministic fallback copy.",
+                    self.call_budget_seconds,
+                )
+                return None
             try:
                 logger.info("Falling back to OpenRouter (%s)...", self.config.openrouter_model)
                 return self._call_openrouter(
@@ -217,6 +397,7 @@ class LLMClient:
                     temperature,
                     max_tokens,
                     override_model=self.config.openrouter_model,
+                    deadline=deadline,
                 )
             except Exception as exc:
                 logger.warning("OpenRouter fallback also failed: %s", exc)
@@ -230,10 +411,9 @@ class LLMClient:
         max_tokens: int,
         *,
         override_model: str | None = None,
+        deadline: float | None = None,
     ) -> Optional[str]:
         """Call OpenRouter with automatic fallback to openrouter_fallback_model and :free tier."""
-        import os
-
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.config.openrouter_api_key}",
@@ -245,7 +425,7 @@ class LLMClient:
         free_models = (
             [m.strip() for m in free_raw.split(",") if m.strip()]
             if free_raw
-            else ["z-ai/glm-5.3:free", "google/gemma-4-31b-it:free", "openrouter/free"]
+            else list(DEFAULT_OPENROUTER_FREE_MODELS)
         )
         models_to_try: list[str] = []
         for candidate in (
@@ -258,25 +438,46 @@ class LLMClient:
 
         last_err: Exception | None = None
         for model_id in models_to_try:
+            if self._is_openrouter_model_skipped(model_id):
+                continue
+            timeout = self._effective_timeout(deadline)
+            if timeout is None:
+                logger.warning("LLM call budget exhausted during OpenRouter fallback (before %s).", model_id)
+                break
             try:
+                effective_max_tokens = (
+                    max(max_tokens, 2000)
+                    if model_id.endswith(":free") or model_id == "openrouter/free"
+                    else max_tokens
+                )
                 body = {
                     "model": model_id,
                     "temperature": temperature,
-                    "max_tokens": max_tokens,
+                    "max_tokens": effective_max_tokens,
                     "messages": [
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
                 }
-                resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
+                resp = requests.post(url, headers=headers, json=body, timeout=timeout)
+                status = getattr(resp, "status_code", 200)
+                body_text = (getattr(resp, "text", "") or "")
+                if status in (401, 402, 403, 404):
+                    self._skip_openrouter_model(model_id, f"HTTP {status}")
+                elif status == 429 and "free-models-per-day" in body_text:
+                    self._skip_openrouter_model(model_id, "daily free quota exhausted")
                 resp.raise_for_status()
                 data = resp.json()
-                choices = data.get("choices") or []
-                if choices:
-                    text = (choices[0].get("message", {}).get("content") or "").strip()
-                    if text:
-                        logger.info("Generated copy via OpenRouter (%s, %d chars).", model_id, len(text))
-                        return text
+                text, finish_reason, has_reasoning = _extract_choice_text(data)
+                if text:
+                    logger.info("Generated copy via OpenRouter (%s, %d chars).", model_id, len(text))
+                    return text
+                logger.warning(
+                    "OpenRouter model %s returned empty content (finish_reason=%r, has_reasoning=%s).",
+                    model_id,
+                    finish_reason,
+                    has_reasoning,
+                )
             except Exception as exc:
                 logger.warning("OpenRouter model %s failed: %s", model_id, exc)
                 last_err = exc
@@ -290,7 +491,13 @@ class LLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        *,
+        deadline: float | None = None,
     ) -> Optional[str]:
+        timeout = self._effective_timeout(deadline)
+        if timeout is None:
+            logger.warning("LLM call budget exhausted before Gemini request.")
+            return None
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{self.model}:generateContent?key={self.config.gemini_api_key}"
@@ -303,7 +510,9 @@ class LLMClient:
                 "maxOutputTokens": max_tokens,
             },
         }
-        resp = requests.post(url, json=body, timeout=self.timeout)
+        resp = requests.post(url, json=body, timeout=timeout)
+        if resp.status_code in (401, 402, 403):
+            raise _NonRetryableCloudError(f"HTTP {resp.status_code}: {(resp.text or '')[:200]}")
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []
@@ -319,9 +528,9 @@ class LLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        *,
+        deadline: float | None = None,
     ) -> Optional[str]:
-        import time
-
         base = (self.config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
         url = f"{base}/chat/completions"
         headers = {
@@ -342,39 +551,79 @@ class LLMClient:
             ],
         }
 
+        max_attempts = 2
         last_err: Exception | None = None
-        for attempt in range(1, 4):
-            resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
-            if resp.status_code == 429 and "free-models-per-day" in resp.text:
-                last_err = RuntimeError(f"HTTP 429: {resp.text[:300]}")
+        for attempt in range(1, max_attempts + 1):
+            timeout = self._effective_timeout(deadline)
+            if timeout is None:
+                logger.warning("LLM call budget exhausted before OpenAI-compatible attempt %d/%d.", attempt, max_attempts)
                 break
-            if resp.status_code in (429, 502, 503, 504) and attempt < 3:
+            t0 = time.monotonic()
+            resp = requests.post(url, headers=headers, json=body, timeout=timeout)
+            elapsed = time.monotonic() - t0
+            if resp.status_code in (401, 402, 403, 404):
+                raise _NonRetryableCloudError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
+            if resp.status_code == 429 and "free-models-per-day" in (resp.text or ""):
+                raise _NonRetryableCloudError(f"HTTP 429 daily limit: {(resp.text or '')[:300]}")
+            if resp.status_code in (429, 502, 503, 504):
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
                 logger.warning(
-                    "OpenAI-compatible endpoint returned HTTP %d (attempt %d/3), retrying...",
+                    "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs (attempt %d/%d).",
+                    self.model,
                     resp.status_code,
+                    elapsed,
                     attempt,
+                    max_attempts,
                 )
-                time.sleep(2.0 * attempt)
-                continue
+                if attempt < max_attempts:
+                    sleep_s = 2.0 * attempt
+                    if deadline is None or time.monotonic() + sleep_s < deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
+                        time.sleep(sleep_s)
+                        continue
+                break
             if not resp.ok:
-                last_err = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+                last_err = RuntimeError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
+                logger.warning(
+                    "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs: %s",
+                    self.model,
+                    resp.status_code,
+                    elapsed,
+                    (resp.text or "")[:200],
+                )
                 break
             data = resp.json()
-            choices = data.get("choices") or []
-            if not choices:
-                return None
-            text = (choices[0].get("message", {}).get("content") or "").strip()
+            text, finish_reason, has_reasoning = _extract_choice_text(data)
             if text:
                 actual_model = data.get("model") or self.model
                 logger.info(
-                    "Generated copy via LLM (%s / %s, %d chars).",
+                    "Generated copy via LLM (%s / %s, %d chars, %.1fs).",
                     self.provider,
                     actual_model,
                     len(text),
+                    elapsed,
                 )
                 return text
-            if attempt < 3:
-                time.sleep(1.5)
+            logger.warning(
+                "OpenAI-compatible endpoint (%s) returned empty content in %.1fs "
+                "(attempt %d/%d, finish_reason=%r, has_reasoning=%s).",
+                self.model,
+                elapsed,
+                attempt,
+                max_attempts,
+                finish_reason,
+                has_reasoning,
+            )
+            if finish_reason == "length":
+                # Retrying with identical max_tokens will hit the same length cap
+                self._trip_primary_cloud_breaker("empty content due to finish_reason=length")
+                break
+            if attempt < max_attempts:
+                sleep_s = 1.5
+                if deadline is None or time.monotonic() + sleep_s < deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
+                    time.sleep(sleep_s)
+                    continue
+            else:
+                self._trip_primary_cloud_breaker("repeated empty content")
 
         if last_err:
             raise last_err
@@ -386,7 +635,13 @@ class LLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: int,
+        *,
+        deadline: float | None = None,
     ) -> Optional[str]:
+        timeout = self._effective_timeout(deadline)
+        if timeout is None:
+            logger.warning("LLM call budget exhausted before Anthropic request.")
+            return None
         url = "https://api.anthropic.com/v1/messages"
         headers = {
             "x-api-key": self.config.anthropic_api_key,
@@ -400,7 +655,9 @@ class LLMClient:
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        resp = requests.post(url, headers=headers, json=body, timeout=self.timeout)
+        resp = requests.post(url, headers=headers, json=body, timeout=timeout)
+        if resp.status_code in (401, 402, 403):
+            raise _NonRetryableCloudError(f"HTTP {resp.status_code}: {(resp.text or '')[:200]}")
         resp.raise_for_status()
         data = resp.json()
         content = data.get("content") or []
