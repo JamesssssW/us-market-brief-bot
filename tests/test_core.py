@@ -876,4 +876,42 @@ def test_llm_client_total_budget_exhaustion(monkeypatch) -> None:
     monkeypatch.setattr(req_mod, "post", _never_called)
     client = LLMClient(cfg, total_budget_seconds=0.5)
     assert client.generate(system_prompt="sys", user_prompt="usr") is None
+    assert client.last_model_label is None
     assert post_count == 0
+
+
+def test_model_footer_tracking_and_fallback() -> None:
+    from src.data.extended_movers import build_movers_embed
+    from src.llm_client import format_generation_footer
+
+    class _FakeLLM:
+        is_available = True
+        last_model_label = "OpenRouter (nvidia/nemotron-3.5-super-vl:free)"
+
+        def generate(self, **_kwargs):
+            return '{"DRI": {"sector": "餐飲", "reason": "業績勝預期並上調全年指引"}}'
+
+    sample_movers = {
+        "session": "premarket",
+        "filters": {"min_market_cap_usd": 5_000_000_000.0, "threshold_pct": 5.0},
+        "gainers": [
+            {
+                "symbol": "DRI",
+                "name": "Darden Restaurants",
+                "change_pct": 6.0,
+                "sector_zh": "餐飲",
+                "news": [{"title": "Darden beats revenue estimates"}],
+            }
+        ],
+        "losers": [],
+    }
+
+    embed_ai = build_movers_embed(session="premarket", movers_data=sample_movers, llm=_FakeLLM())
+    assert embed_ai["footer"]["text"] == "🤖 生成模型：OpenRouter (nvidia/nemotron-3.5-super-vl:free)"
+
+    embed_fallback = build_movers_embed(session="premarket", movers_data=sample_movers, llm=None)
+    assert embed_fallback["footer"]["text"] == "⚙️ 生成來源：基礎模板（LLM 暫不可用）"
+
+    assert format_generation_footer(_FakeLLM(), used_llm=False) == "⚙️ 生成來源：基礎模板（LLM 暫不可用）"
+    assert format_generation_footer(_FakeLLM(), used_llm=True) == "🤖 生成模型：OpenRouter (nvidia/nemotron-3.5-super-vl:free)"
+

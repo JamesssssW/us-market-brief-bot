@@ -16,7 +16,7 @@ from src.data.market_data import fetch_batch_history, fetch_single_history
 from src.data.tv_scanner import prefilter_universe_via_tv
 from src.data.universe import build_universe
 from src.discord_client import DiscordClient
-from src.llm_client import LLMClient
+from src.llm_client import LLMClient, format_generation_footer
 from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,7 @@ def run_watchlist(
         min_rs=config.watchlist_min_rs,
         candidates=candidates,
     )
+    summary_embed["footer"] = {"text": format_generation_footer(llm, used_llm=bool(refined_notes))}
     client.send(embeds=[summary_embed])
     if not dry_run:
         time.sleep(0.8)

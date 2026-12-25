@@ -13,7 +13,7 @@ import feedparser
 import requests
 import yfinance as yf
 
-from src.llm_client import LLMClient
+from src.llm_client import LLMClient, format_generation_footer
 
 logger = logging.getLogger(__name__)
 
@@ -358,8 +358,13 @@ def build_movers_embed(
         lines.append(f"• 暫無市值 {mcap_yi} 億美元以上個股{label_zh}急跌逾 {t_str}%")
 
     color = 0xF59E0B if session == "premarket" else 0x8B5CF6
+    if not (gainers or losers):
+        footer_text = "⚙️ 生成來源：基礎模板（無符合條件異動股）"
+    else:
+        footer_text = format_generation_footer(llm, used_llm=bool(ai_map))
     return {
         "title": f"{label_zh}異動股（市值 ≥ ${mcap_yi}億 ｜ ±{t_str}%）",
         "description": "\n".join(lines)[:4000],
         "color": color,
+        "footer": {"text": footer_text},
     }
