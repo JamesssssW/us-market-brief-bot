@@ -703,7 +703,7 @@ def test_local_llm_priority_and_fallback_to_openrouter(monkeypatch) -> None:
 
     urls: list[str] = []
 
-    def _down_local(url: str, headers: dict, json: dict, timeout):
+    def _down_local(url: str, headers: dict, json: dict, timeout, stream=False):
         urls.append(url)
         if "llm.example.com" in url:
             raise req_mod.ConnectTimeout("PC powered off")
@@ -754,7 +754,7 @@ def test_llm_client_circuit_breakers_and_openrouter_skip(monkeypatch) -> None:
         def json(self) -> dict:
             return self._payload
 
-    def _fake_post(url: str, headers: dict | None = None, json: dict | None = None, timeout=None):
+    def _fake_post(url: str, headers: dict | None = None, json: dict | None = None, timeout=None, stream=False):
         model = (json or {}).get("model", "")
         calls.append((url, model))
         if "llm.example.com" in url:
@@ -770,7 +770,7 @@ def test_llm_client_circuit_breakers_and_openrouter_skip(monkeypatch) -> None:
             )
         if model in ("openai/gpt-4o-mini", "google/gemini-2.5-flash-lite"):
             return _FakeResp(402, {}, "Payment Required")
-        if model == "recursive/flint-v1.1:free":
+        if model == "nvidia/nemotron-3.5-lightning:free":
             return _FakeResp(
                 200,
                 {"model": model, "choices": [{"finish_reason": "stop", "message": {"content": "FREE_OK"}}]},
@@ -781,16 +781,71 @@ def test_llm_client_circuit_breakers_and_openrouter_skip(monkeypatch) -> None:
     client = LLMClient(cfg, timeout=15, call_budget_seconds=60, total_budget_seconds=120)
 
     # First call: tries Local (timeout -> tripped), Primary (length-empty -> tripped),
-    # OpenRouter paid 402 (skipped for future calls), then succeeds on flint-v1.1:free.
+    # OpenRouter paid 402 (skipped for future calls), super-vl 429, then succeeds on lightning:free.
     assert client.generate(system_prompt="sys", user_prompt="usr") == "FREE_OK"
     assert calls[0][0] == "https://llm.example.com/v1/chat/completions"
-    assert calls[-1][1] == "recursive/flint-v1.1:free"
+    assert calls[-1][1] == "nvidia/nemotron-3.5-lightning:free"
 
-    # Second call: skips Local, skips Primary, skips 402 paid models -> goes straight to flint-v1.1:free!
+    # Second call: skips Local, skips Primary, skips 402 paid models -> only tries super-vl then lightning:free!
     calls.clear()
     assert client.generate(system_prompt="sys", user_prompt="usr2") == "FREE_OK"
-    assert len(calls) == 1
-    assert calls[0][1] == "recursive/flint-v1.1:free"
+    assert [m for _, m in calls] == [
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3.5-lightning:free",
+    ]
+
+
+def test_openrouter_reasoning_payload_and_sse_wall_timeout() -> None:
+    import time
+    from src.llm_client import _build_openrouter_body, _read_chat_response
+
+    nem = _build_openrouter_body("nvidia/nemotron-3.5-super-vl:free", "sys", "usr", 0.2, 1600)
+    assert nem["reasoning"] == {"effort": "none"}
+    assert nem["max_tokens"] == 2000
+    assert nem["stream"] is True
+
+    flint = _build_openrouter_body("recursive/flint-v1.1:free", "sys", "usr", 0.2, 1600)
+    assert flint["reasoning"] == {"effort": "low"}
+    assert flint["max_tokens"] == 3500
+
+    class _FakeSSEResp:
+        headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+        def __init__(self, lines: list[bytes]):
+            self._lines = lines
+
+        def iter_lines(self, decode_unicode: bool = False):
+            for ln in self._lines:
+                yield ln
+
+    ok_resp = _FakeSSEResp(
+        [
+            b": OPENROUTER PROCESSING",
+            b'data: {"model":"nvidia/nemotron-3.5-super-vl:free","choices":[{"delta":{"content":"\xe6\xb8\xac\xe8\xa9\xa6"}}]}',
+            b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}',
+            b"data: [DONE]",
+        ]
+    )
+    txt, fin, reas, model, timed_out = _read_chat_response(
+        ok_resp,
+        attempt_deadline=time.monotonic() + 10.0,
+        fallback_model="fallback",
+    )
+    assert txt == "測試OK"
+    assert fin == "stop"
+    assert reas is False
+    assert model == "nvidia/nemotron-3.5-super-vl:free"
+    assert timed_out is False
+
+    # Wall-clock deadline exceeded mid-stream -> returns timed_out=True and empty text
+    expired_resp = _FakeSSEResp([b": OPENROUTER PROCESSING", b": OPENROUTER PROCESSING"])
+    txt2, _fin2, _reas2, _m2, timed_out2 = _read_chat_response(
+        expired_resp,
+        attempt_deadline=time.monotonic() - 1.0,
+        fallback_model="fallback",
+    )
+    assert timed_out2 is True
+    assert txt2 == ""
 
 
 def test_llm_client_total_budget_exhaustion(monkeypatch) -> None:

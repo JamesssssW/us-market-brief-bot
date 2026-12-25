@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -21,16 +22,18 @@ DEFAULT_LOCAL_READ_TIMEOUT = 300.0
 
 DEFAULT_CLOUD_CONNECT_TIMEOUT = 8.0
 DEFAULT_CLOUD_READ_TIMEOUT = 25.0
+DEFAULT_OPENROUTER_ATTEMPT_WALL_TIMEOUT = 35.0
 DEFAULT_CALL_BUDGET_SECONDS = 90.0
 DEFAULT_TOTAL_BUDGET_SECONDS = 240.0
 MIN_ATTEMPT_TIMEOUT_SECONDS = 1.0
 
 DEFAULT_OPENROUTER_FREE_MODELS: tuple[str, ...] = (
-    "recursive/flint-v1.1:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3.5-lightning:free",
     "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
+    "z-ai/glm-5.3:free",
+    "recursive/flint-v1.1:free",
     "openrouter/free",
 )
 
@@ -83,6 +86,112 @@ def _extract_choice_text(data: dict) -> tuple[str, str, bool]:
     finish_reason = str(choice.get("finish_reason") or "")
     has_reasoning = bool(message.get("reasoning") or message.get("reasoning_content"))
     return text, finish_reason, has_reasoning
+
+
+def _build_openrouter_body(
+    model_id: str,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    max_tokens: int,
+    *,
+    stream: bool = True,
+) -> dict[str, object]:
+    """Build OpenRouter chat payload with per-model reasoning controls to avoid empty length-capped replies."""
+    lower = (model_id or "").lower()
+    reasoning: dict[str, object] | None = None
+    if "nemotron" in lower:
+        # Nemotron 3.5 supports disabling reasoning; avoids burning token budget & cuts latency to ~2-5s.
+        reasoning = {"effort": "none"}
+        effective_max_tokens = max(max_tokens, 2000)
+    elif any(k in lower for k in ("flint", "glm-5", "glm-latest", "deepseek-r1", "qwq")):
+        # Mandatory-reasoning endpoints reject effort="none" with HTTP 400; use low effort + generous cap.
+        reasoning = {"effort": "low"}
+        effective_max_tokens = max(max_tokens, 3500)
+    elif lower.endswith(":free") or lower == "openrouter/free":
+        effective_max_tokens = max(max_tokens, 2500)
+    else:
+        effective_max_tokens = max_tokens
+
+    body: dict[str, object] = {
+        "model": model_id,
+        "temperature": temperature,
+        "max_tokens": effective_max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    if reasoning is not None:
+        body["reasoning"] = reasoning
+    if stream:
+        body["stream"] = True
+    return body
+
+
+def _read_chat_response(
+    resp: object,
+    *,
+    attempt_deadline: float | None,
+    fallback_model: str,
+) -> tuple[str, str, bool, str, bool]:
+    """Read either an SSE streaming response (with hard wall-clock enforcement) or a JSON response.
+
+    Returns (text, finish_reason, has_reasoning, actual_model, timed_out).
+    """
+    headers = getattr(resp, "headers", None) or {}
+    content_type = ""
+    if hasattr(headers, "get"):
+        content_type = str(headers.get("content-type") or headers.get("Content-Type") or "").lower()
+
+    if "text/event-stream" in content_type and hasattr(resp, "iter_lines"):
+        content_parts: list[str] = []
+        finish_reason = ""
+        has_reasoning = False
+        actual_model = fallback_model
+        timed_out = False
+        for raw_line in resp.iter_lines(decode_unicode=False):
+            if attempt_deadline is not None and time.monotonic() >= attempt_deadline:
+                timed_out = True
+                break
+            if not raw_line:
+                continue
+            line = (
+                raw_line.decode("utf-8", errors="replace").strip()
+                if isinstance(raw_line, (bytes, bytearray))
+                else str(raw_line).strip()
+            )
+            if not line or line.startswith(":"):
+                continue
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                chunk = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if chunk.get("model"):
+                actual_model = str(chunk["model"])
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            choice = choices[0] or {}
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                content_parts.append(str(delta["content"]))
+            if delta.get("reasoning") or delta.get("reasoning_content"):
+                has_reasoning = True
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+        text = "" if timed_out else "".join(content_parts).strip()
+        return text, finish_reason, has_reasoning, actual_model, timed_out
+
+    data = resp.json()
+    text, finish_reason, has_reasoning = _extract_choice_text(data)
+    actual_model = str(data.get("model") or fallback_model)
+    return text, finish_reason, has_reasoning, actual_model, False
 
 
 class _NonRetryableCloudError(RuntimeError):
@@ -436,6 +545,10 @@ class LLMClient:
             if candidate and candidate not in models_to_try:
                 models_to_try.append(candidate)
 
+        attempt_wall_cap = _parse_timeout_env(
+            "OPENROUTER_ATTEMPT_TIMEOUT_SECONDS",
+            DEFAULT_OPENROUTER_ATTEMPT_WALL_TIMEOUT,
+        )
         last_err: Exception | None = None
         for model_id in models_to_try:
             if self._is_openrouter_model_skipped(model_id):
@@ -444,43 +557,66 @@ class LLMClient:
             if timeout is None:
                 logger.warning("LLM call budget exhausted during OpenRouter fallback (before %s).", model_id)
                 break
+            t0 = time.monotonic()
+            attempt_deadline = t0 + attempt_wall_cap
+            if deadline is not None:
+                attempt_deadline = min(attempt_deadline, deadline)
+            resp = None
             try:
-                effective_max_tokens = (
-                    max(max_tokens, 2000)
-                    if model_id.endswith(":free") or model_id == "openrouter/free"
-                    else max_tokens
-                )
-                body = {
-                    "model": model_id,
-                    "temperature": temperature,
-                    "max_tokens": effective_max_tokens,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                }
-                resp = requests.post(url, headers=headers, json=body, timeout=timeout)
-                status = getattr(resp, "status_code", 200)
-                body_text = (getattr(resp, "text", "") or "")
-                if status in (401, 402, 403, 404):
-                    self._skip_openrouter_model(model_id, f"HTTP {status}")
-                elif status == 429 and "free-models-per-day" in body_text:
-                    self._skip_openrouter_model(model_id, "daily free quota exhausted")
-                resp.raise_for_status()
-                data = resp.json()
-                text, finish_reason, has_reasoning = _extract_choice_text(data)
-                if text:
-                    logger.info("Generated copy via OpenRouter (%s, %d chars).", model_id, len(text))
-                    return text
-                logger.warning(
-                    "OpenRouter model %s returned empty content (finish_reason=%r, has_reasoning=%s).",
+                body = _build_openrouter_body(
                     model_id,
-                    finish_reason,
-                    has_reasoning,
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    max_tokens,
+                    stream=True,
                 )
+                resp = requests.post(url, headers=headers, json=body, timeout=timeout, stream=True)
+                status = getattr(resp, "status_code", 200)
+                if status >= 400:
+                    body_text = (getattr(resp, "text", "") or "")
+                    if status in (401, 402, 403, 404):
+                        self._skip_openrouter_model(model_id, f"HTTP {status}")
+                    elif status == 429 and "free-models-per-day" in body_text:
+                        self._skip_openrouter_model(model_id, "daily free quota exhausted")
+                    resp.raise_for_status()
+                text, finish_reason, has_reasoning, actual_model, timed_out = _read_chat_response(
+                    resp,
+                    attempt_deadline=attempt_deadline,
+                    fallback_model=model_id,
+                )
+                elapsed = time.monotonic() - t0
+                if text:
+                    logger.info(
+                        "Generated copy via OpenRouter (%s, %d chars, %.1fs).",
+                        actual_model or model_id,
+                        len(text),
+                        elapsed,
+                    )
+                    return text
+                if timed_out:
+                    logger.warning(
+                        "OpenRouter model %s aborted after %.1fs wall-clock limit while streaming "
+                        "(has_reasoning=%s).",
+                        model_id,
+                        elapsed,
+                        has_reasoning,
+                    )
+                else:
+                    logger.warning(
+                        "OpenRouter model %s returned empty content in %.1fs "
+                        "(finish_reason=%r, has_reasoning=%s).",
+                        model_id,
+                        elapsed,
+                        finish_reason,
+                        has_reasoning,
+                    )
             except Exception as exc:
                 logger.warning("OpenRouter model %s failed: %s", model_id, exc)
                 last_err = exc
+            finally:
+                if resp is not None and hasattr(resp, "close"):
+                    resp.close()
         if last_err:
             raise last_err
         return None
@@ -533,24 +669,37 @@ class LLMClient:
     ) -> Optional[str]:
         base = (self.config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
         url = f"{base}/chat/completions"
+        is_openrouter = "openrouter.ai" in base
         headers = {
             "Authorization": f"Bearer {self.config.openai_api_key}",
             "Content-Type": "application/json",
         }
-        if "openrouter.ai" in base:
+        if is_openrouter:
             headers["HTTP-Referer"] = "https://github.com/JamesssssW/us-stock-discord-bot"
             headers["X-Title"] = "US Stock Discord Bot"
+            body = _build_openrouter_body(
+                self.model or "",
+                system_prompt,
+                user_prompt,
+                temperature,
+                max_tokens,
+                stream=True,
+            )
+        else:
+            body = {
+                "model": self.model,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            }
 
-        body: dict[str, object] = {
-            "model": self.model,
-            "temperature": temperature,
-            "max_tokens": max(max_tokens, 2000) if "openrouter.ai" in base else max_tokens,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-
+        attempt_wall_cap = _parse_timeout_env(
+            "OPENROUTER_ATTEMPT_TIMEOUT_SECONDS",
+            DEFAULT_OPENROUTER_ATTEMPT_WALL_TIMEOUT,
+        )
         max_attempts = 2
         last_err: Exception | None = None
         for attempt in range(1, max_attempts + 1):
@@ -559,71 +708,100 @@ class LLMClient:
                 logger.warning("LLM call budget exhausted before OpenAI-compatible attempt %d/%d.", attempt, max_attempts)
                 break
             t0 = time.monotonic()
-            resp = requests.post(url, headers=headers, json=body, timeout=timeout)
-            elapsed = time.monotonic() - t0
-            if resp.status_code in (401, 402, 403, 404):
-                raise _NonRetryableCloudError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
-            if resp.status_code == 429 and "free-models-per-day" in (resp.text or ""):
-                raise _NonRetryableCloudError(f"HTTP 429 daily limit: {(resp.text or '')[:300]}")
-            if resp.status_code in (429, 502, 503, 504):
-                last_err = RuntimeError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
+            attempt_deadline = t0 + attempt_wall_cap
+            if deadline is not None:
+                attempt_deadline = min(attempt_deadline, deadline)
+            resp = None
+            try:
+                if is_openrouter:
+                    resp = requests.post(url, headers=headers, json=body, timeout=timeout, stream=True)
+                else:
+                    resp = requests.post(url, headers=headers, json=body, timeout=timeout)
+                status = getattr(resp, "status_code", 200)
+                if status in (401, 402, 403, 404):
+                    raise _NonRetryableCloudError(f"HTTP {status}: {(getattr(resp, 'text', '') or '')[:300]}")
+                if status == 429 and "free-models-per-day" in (getattr(resp, "text", "") or ""):
+                    raise _NonRetryableCloudError(f"HTTP 429 daily limit: {(getattr(resp, 'text', '') or '')[:300]}")
+                if status in (429, 502, 503, 504):
+                    elapsed = time.monotonic() - t0
+                    last_err = RuntimeError(f"HTTP {status}: {(getattr(resp, 'text', '') or '')[:300]}")
+                    logger.warning(
+                        "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs (attempt %d/%d).",
+                        self.model,
+                        status,
+                        elapsed,
+                        attempt,
+                        max_attempts,
+                    )
+                    if attempt < max_attempts:
+                        sleep_s = 2.0 * attempt
+                        if deadline is None or time.monotonic() + sleep_s < deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
+                            time.sleep(sleep_s)
+                            continue
+                    break
+                if not getattr(resp, "ok", status < 400):
+                    elapsed = time.monotonic() - t0
+                    err_text = (getattr(resp, "text", "") or "")[:300]
+                    last_err = RuntimeError(f"HTTP {status}: {err_text}")
+                    logger.warning(
+                        "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs: %s",
+                        self.model,
+                        status,
+                        elapsed,
+                        err_text[:200],
+                    )
+                    break
+                text, finish_reason, has_reasoning, actual_model, timed_out = _read_chat_response(
+                    resp,
+                    attempt_deadline=attempt_deadline if is_openrouter else deadline,
+                    fallback_model=self.model or "",
+                )
+                elapsed = time.monotonic() - t0
+                if text:
+                    logger.info(
+                        "Generated copy via LLM (%s / %s, %d chars, %.1fs).",
+                        self.provider,
+                        actual_model or self.model,
+                        len(text),
+                        elapsed,
+                    )
+                    return text
+                if timed_out:
+                    logger.warning(
+                        "OpenAI-compatible endpoint (%s) aborted after %.1fs wall-clock limit while streaming "
+                        "(attempt %d/%d, has_reasoning=%s).",
+                        self.model,
+                        elapsed,
+                        attempt,
+                        max_attempts,
+                        has_reasoning,
+                    )
+                    self._trip_primary_cloud_breaker("streaming wall-clock timeout")
+                    break
                 logger.warning(
-                    "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs (attempt %d/%d).",
+                    "OpenAI-compatible endpoint (%s) returned empty content in %.1fs "
+                    "(attempt %d/%d, finish_reason=%r, has_reasoning=%s).",
                     self.model,
-                    resp.status_code,
                     elapsed,
                     attempt,
                     max_attempts,
+                    finish_reason,
+                    has_reasoning,
                 )
+                if finish_reason == "length":
+                    # Retrying with identical max_tokens will hit the same length cap
+                    self._trip_primary_cloud_breaker("empty content due to finish_reason=length")
+                    break
                 if attempt < max_attempts:
-                    sleep_s = 2.0 * attempt
+                    sleep_s = 1.5
                     if deadline is None or time.monotonic() + sleep_s < deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
                         time.sleep(sleep_s)
                         continue
-                break
-            if not resp.ok:
-                last_err = RuntimeError(f"HTTP {resp.status_code}: {(resp.text or '')[:300]}")
-                logger.warning(
-                    "OpenAI-compatible endpoint (%s) returned HTTP %d in %.1fs: %s",
-                    self.model,
-                    resp.status_code,
-                    elapsed,
-                    (resp.text or "")[:200],
-                )
-                break
-            data = resp.json()
-            text, finish_reason, has_reasoning = _extract_choice_text(data)
-            if text:
-                actual_model = data.get("model") or self.model
-                logger.info(
-                    "Generated copy via LLM (%s / %s, %d chars, %.1fs).",
-                    self.provider,
-                    actual_model,
-                    len(text),
-                    elapsed,
-                )
-                return text
-            logger.warning(
-                "OpenAI-compatible endpoint (%s) returned empty content in %.1fs "
-                "(attempt %d/%d, finish_reason=%r, has_reasoning=%s).",
-                self.model,
-                elapsed,
-                attempt,
-                max_attempts,
-                finish_reason,
-                has_reasoning,
-            )
-            if finish_reason == "length":
-                # Retrying with identical max_tokens will hit the same length cap
-                self._trip_primary_cloud_breaker("empty content due to finish_reason=length")
-                break
-            if attempt < max_attempts:
-                sleep_s = 1.5
-                if deadline is None or time.monotonic() + sleep_s < deadline - MIN_ATTEMPT_TIMEOUT_SECONDS:
-                    time.sleep(sleep_s)
-                    continue
-            else:
-                self._trip_primary_cloud_breaker("repeated empty content")
+                else:
+                    self._trip_primary_cloud_breaker("repeated empty content")
+            finally:
+                if resp is not None and hasattr(resp, "close"):
+                    resp.close()
 
         if last_err:
             raise last_err
