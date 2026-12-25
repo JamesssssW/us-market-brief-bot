@@ -16,7 +16,7 @@ from src.data.extended_movers import build_movers_embed, fetch_extended_movers
 from src.data.jin10 import fetch_jin10_brief_context
 from src.data.news import fetch_market_news
 from src.discord_client import DiscordClient
-from src.llm_client import LLMClient
+from src.llm_client import LLMClient, format_generation_footer
 from src.utils.premarket_schedule import format_premarket_timestamps, should_run_premarket_now
 
 logger = logging.getLogger(__name__)
@@ -200,6 +200,7 @@ def run_premarket(
         temperature=0.25,
         max_tokens=1600,
     )
+    focus_used_llm = bool(focus_desc)
     if not focus_desc:
         focus_desc = _build_deterministic_focus(macro, news_items, jin10_ctx)
 
@@ -207,6 +208,7 @@ def run_premarket(
         "title": f"美股盤前速報 ｜ {timestamps['hkt_header']}（美東開市前30分鐘）",
         "description": focus_desc[:4000],
         "color": 0x3B82F6,
+        "footer": {"text": format_generation_footer(llm, used_llm=focus_used_llm)},
     }
     embed_movers = build_movers_embed(
         session="premarket",

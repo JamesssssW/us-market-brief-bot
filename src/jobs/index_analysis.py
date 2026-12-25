@@ -15,7 +15,7 @@ from src.charts.candlestick import render_candlestick_chart
 from src.config import Config
 from src.data.market_data import fetch_single_history
 from src.discord_client import DiscordClient
-from src.llm_client import LLMClient
+from src.llm_client import LLMClient, format_generation_footer
 from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
@@ -206,23 +206,27 @@ def run_index(
         analyzed.append((ticker, analysis, chart_path, chart_name))
 
     # Step 2: Generate LLM reports concurrently (fast even for 5 indices)
-    def _gen_text(item: tuple[str, dict[str, Any], Path, str]) -> str:
+    def _gen_text(item: tuple[str, dict[str, Any], Path, str]) -> tuple[str, str]:
         _, analysis, _, _ = item
         txt = _build_llm_report(llm, analysis)
-        return txt or _build_deterministic_report(analysis)
+        model_footer = format_generation_footer(llm, used_llm=bool(txt))
+        return (txt or _build_deterministic_report(analysis), model_footer)
 
     with ThreadPoolExecutor(max_workers=min(3, max(1, len(analyzed)))) as pool:
-        texts = list(pool.map(_gen_text, analyzed))
+        results = list(pool.map(_gen_text, analyzed))
 
     # Step 3: Send all messages back-to-back in configured order
     reports: list[dict[str, Any]] = []
-    for idx, ((ticker, analysis, chart_path, chart_name), report_text) in enumerate(zip(analyzed, texts)):
+    for idx, ((ticker, analysis, chart_path, chart_name), (report_text, model_footer)) in enumerate(
+        zip(analyzed, results)
+    ):
         trendline = analysis.get("trendline")
-        footer_text = (
+        base_footer = (
             trendline["footer_zh"]
             if trendline
             else "水平點線為程式自動識別之候選支持／阻力與關鍵 EMA 參考。"
         )
+        footer_text = f"{base_footer} ｜ {model_footer}"
         display_title = DISPLAY_TITLES.get(ticker, ticker)
         close_market_label = "港股收市" if _is_hk_ticker(ticker) else "美股收市"
         header = (

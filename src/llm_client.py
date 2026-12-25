@@ -198,6 +198,19 @@ class _NonRetryableCloudError(RuntimeError):
     """Raised when a cloud provider error should trip the per-run circuit breaker."""
 
 
+def format_generation_footer(
+    llm: "LLMClient | None",
+    *,
+    used_llm: bool,
+    fallback_label: str = "基礎模板（LLM 暫不可用）",
+) -> str:
+    """Build a concise Discord Embed footer showing which model generated the card or fallback template."""
+    label = llm.last_model_label if (llm is not None and used_llm) else None
+    if label:
+        return f"🤖 生成模型：{label}"
+    return f"⚙️ 生成來源：{fallback_label}"
+
+
 class LLMClient:
     """Unified REST client for Local LLM (Cloudflare Tunnel), Gemini, OpenAI (or compatible), and Anthropic."""
 
@@ -227,12 +240,21 @@ class LLMClient:
         )
         self.provider, self.model = self._resolve_provider()
 
-        # Thread-safe per-run circuit breakers and wall-clock budget state
+        # Thread-safe per-run circuit breakers, wall-clock budget, and per-thread last model label
         self._state_lock = threading.Lock()
         self._local_disabled = False
         self._primary_cloud_disabled = False
         self._openrouter_skip_models: set[str] = set()
         self._run_deadline: float | None = None
+        self._thread_local = threading.local()
+
+    @property
+    def last_model_label(self) -> Optional[str]:
+        """Provider/model label from the most recent generate() call on this thread, or None if fallback."""
+        return getattr(self._thread_local, "last_model_label", None)
+
+    def _set_last_source(self, label: Optional[str]) -> None:
+        self._thread_local.last_model_label = label
 
     def _resolve_provider(self) -> tuple[Optional[str], Optional[str]]:
         explicit = self.config.llm_provider
@@ -404,6 +426,7 @@ class LLMClient:
                 text, finish_reason, has_reasoning = _extract_choice_text(data)
                 if text:
                     actual = data.get("model") or model_id
+                    self._set_last_source(f"Local LLM ({actual})")
                     logger.info("Generated copy via Local LLM (%s, %d chars).", actual, len(text))
                     return text
                 logger.warning(
@@ -429,6 +452,7 @@ class LLMClient:
         max_tokens: int = 1600,
     ) -> Optional[str]:
         """Generate text from Local LLM first, then configured cloud LLM, returning None on error."""
+        self._set_last_source(None)
         if not self.is_available:
             logger.info("No LOCAL_LLM_BASE_URL or LLM API key configured; using deterministic fallback copy.")
             return None
@@ -587,9 +611,11 @@ class LLMClient:
                 )
                 elapsed = time.monotonic() - t0
                 if text:
+                    used_model = actual_model or model_id
+                    self._set_last_source(f"OpenRouter ({used_model})")
                     logger.info(
                         "Generated copy via OpenRouter (%s, %d chars, %.1fs).",
-                        actual_model or model_id,
+                        used_model,
                         len(text),
                         elapsed,
                     )
@@ -656,7 +682,10 @@ class LLMClient:
             return None
         parts = candidates[0].get("content", {}).get("parts") or []
         text = "".join(part.get("text", "") for part in parts).strip()
-        return text or None
+        if text:
+            self._set_last_source(f"Gemini ({self.model})")
+            return text
+        return None
 
     def _call_openai(
         self,
@@ -758,10 +787,13 @@ class LLMClient:
                 )
                 elapsed = time.monotonic() - t0
                 if text:
+                    used_model = actual_model or self.model
+                    provider_label = "OpenRouter" if is_openrouter else "OpenAI"
+                    self._set_last_source(f"{provider_label} ({used_model})")
                     logger.info(
                         "Generated copy via LLM (%s / %s, %d chars, %.1fs).",
                         self.provider,
-                        actual_model or self.model,
+                        used_model,
                         len(text),
                         elapsed,
                     )
@@ -842,4 +874,7 @@ class LLMClient:
         text = "".join(
             block.get("text", "") for block in content if block.get("type") == "text"
         ).strip()
-        return text or None
+        if text:
+            self._set_last_source(f"Anthropic ({self.model})")
+            return text
+        return None

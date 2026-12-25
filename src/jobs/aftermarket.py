@@ -27,7 +27,7 @@ from src.data.market_data import (
 )
 from src.data.news import NewsItem, fetch_market_news
 from src.discord_client import DiscordClient
-from src.llm_client import LLMClient
+from src.llm_client import LLMClient, format_generation_footer
 from src.utils.market_calendar import fetch_fresh_reference_bar
 
 logger = logging.getLogger(__name__)
@@ -453,6 +453,7 @@ def run_aftermarket(
         trade_date,
         jin10_context=jin10_ctx,
     )
+    brief_used_llm = bool(brief_text)
     if not brief_text:
         brief_text = _build_deterministic_brief(
             snapshots,
@@ -471,6 +472,7 @@ def run_aftermarket(
         "title": f"{weekday_label}盤後短報",
         "description": brief_text[:4000],
         "color": 0x22C55E,
+        "footer": {"text": format_generation_footer(llm, used_llm=brief_used_llm)},
     }
     embed_cross_sectors = _format_cross_asset_and_sectors_embed(
         snapshots,
